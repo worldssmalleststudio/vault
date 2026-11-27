@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/wss-vault-core",
+    "crates/wss-vault-app",
+]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+authors = ["World's Smallest Studio"]
+license = "MIT"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,16 @@
+# Rust build artifacts
+/target/
+**/target/
+
+# Vaults & secrets (never commit user vault files)
+*.wssvault
+*.kdbx
+*.key
+.env
+.env.*
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,21 @@
+[package]
+name = "wss-vault-app"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "WSS Vault — 100% pure Rust native desktop password manager & 2FA authenticator"
+
+[[bin]]
+name = "wss-vault"
+path = "src/main.rs"
+
+[dependencies]
+wss-vault-core = { path = "../wss-vault-core" }
+iced = { version = "0.13", default-features = false, features = ["tiny-skia", "svg", "tokio", "advanced"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }
+chrono = "0.4"
+uuid = { version = "1", features = ["v4"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+zeroize = "1.8"
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }

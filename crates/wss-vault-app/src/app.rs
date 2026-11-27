@@ -1,0 +1,4086 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use iced::keyboard::{self, Key, Modifiers};
+use iced::widget::{container, row, stack};
+use iced::{Alignment, Element, Length, Subscription, Task, Theme};
+use uuid::Uuid;
+use zeroize::{Zeroize, Zeroizing};
+
+use wss_vault_core::crypto::password_gen::{
+    PassphraseOptions, PasswordOptions, PasswordStrength, evaluate_password_strength,
+    generate_passphrase, generate_password,
+};
+use wss_vault_core::otp::qr::{capture_screen_qr, decode_qr_file};
+use wss_vault_core::otp::rfc::{OtpAlgorithm, OtpConfig, OtpType};
+use wss_vault_core::otp::{extract_otps_from_qr_payloads, parse_any_otp_payload};
+use wss_vault_core::sync::config::{
+    DEFAULT_SYNC_FILENAME, FolderSyncConfig, S3SyncConfig, SyncConfig, SyncProviderConfig,
+    SyncProviderPublicConfig, UsbMirrorConfig, WebDavAuthMode, WebDavSyncConfig,
+};
+use wss_vault_core::sync::detect::{
+    DetectedSyncFolder, detect_cloud_sync_folders, detect_sync_folders, detect_usb_drives,
+    extract_usb_mount_root,
+};
+use wss_vault_core::sync::engine::{
+    SyncEngine, SyncNowResponse, SyncStatus, UsbMirrorState,
+};
+use wss_vault_core::sync::merge::MergeSummary;
+use wss_vault_core::sync::provider::ConnectionTestResult;
+use wss_vault_core::vault::clipboard::copy_secret_with_autoclear;
+use wss_vault_core::vault::import::{
+    DuplicatePolicy, ImportFormat, ImportOptions, ImportPreview, ImportReport, VaultMapping,
+};
+use wss_vault_core::vault::kdbx_export::export_document_to_kdbx;
+use wss_vault_core::vault::models::{
+    AuthenticatorData, BankCardData, CustomField, ItemData, ItemType, LiveOtpEntry, LoginData,
+    SecureNoteData, VaultItemInput, VaultItemView, VaultSettings, VaultSnapshot,
+};
+use wss_vault_core::vault::prefs::{
+    AppPreferences, PortableVaultInfo, default_vault_path, detect_portable_vault, load_preferences,
+    record_recent_vault, save_preferences,
+};
+use wss_vault_core::vault::store::VaultManager;
+
+use crate::theme::{ThemeMode, ToastTone, modal_backdrop};
+use crate::views;
+
+// ============================================================================
+// NAVIGATION & MODAL STATE TYPES
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SidebarFilter {
+    All,
+    Favorites,
+    Logins,
+    Authenticator,
+    BankCards,
+    SecureNotes,
+    SubVault(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockTab {
+    Unlock,
+    Create,
+    RestoreCloud,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncProviderTab {
+    Folder,
+    S3,
+    WebDav,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveModal {
+    ItemEditor,
+    CloudSync,
+    ExportBackup,
+    UniversalImport,
+    Settings,
+    CommandPalette,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportStep {
+    PickSource,
+    Preview,
+    Done,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportInputMode {
+    File,
+    Paste,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImportModalState {
+    pub step: ImportStep,
+    pub input_mode: ImportInputMode,
+    pub file_path: String,
+    pub paste_content: String,
+    pub format_override: Option<ImportFormat>,
+    pub show_format_picker: bool,
+    pub needs_passphrase: bool,
+    pub kdbx_passphrase: Zeroizing<String>,
+    pub vault_mapping_preserve: bool,
+    pub target_vault_id: String,
+    pub duplicate_policy: DuplicatePolicy,
+    pub preview: Option<ImportPreview>,
+    pub report: Option<ImportReport>,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+impl Default for ImportModalState {
+    fn default() -> Self {
+        Self {
+            step: ImportStep::PickSource,
+            input_mode: ImportInputMode::File,
+            file_path: String::new(),
+            paste_content: String::new(),
+            format_override: None,
+            show_format_picker: false,
+            needs_passphrase: false,
+            kdbx_passphrase: Zeroizing::new(String::new()),
+            vault_mapping_preserve: true,
+            target_vault_id: String::new(),
+            duplicate_policy: DuplicatePolicy::Skip,
+            preview: None,
+            report: None,
+            busy: false,
+            error: None,
+        }
+    }
+}
+
+impl ImportModalState {
+    pub fn reset_for_open(&mut self, default_vault_id: String) {
+        self.clear_secrets();
+        *self = Self {
+            target_vault_id: default_vault_id,
+            ..Self::default()
+        };
+    }
+
+    pub fn clear_secrets(&mut self) {
+        self.paste_content.zeroize();
+        self.kdbx_passphrase = Zeroizing::new(String::new());
+        if let Some(ref mut p) = self.preview {
+            p.zeroize();
+        }
+        self.preview = None;
+        self.needs_passphrase = false;
+        self.busy = false;
+        self.error = None;
+    }
+
+    pub fn build_options(&self) -> ImportOptions {
+        let passphrase = if self.kdbx_passphrase.is_empty() {
+            None
+        } else {
+            Some(self.kdbx_passphrase.clone())
+        };
+        let vault_mapping = if self.vault_mapping_preserve {
+            VaultMapping::PreserveSourceVaults
+        } else {
+            VaultMapping::SingleTargetVault(self.target_vault_id.clone())
+        };
+        ImportOptions {
+            format_override: self.format_override,
+            passphrase,
+            vault_mapping,
+            duplicate_policy: self.duplicate_policy,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ToastState {
+    pub title: String,
+    pub detail: Option<String>,
+    pub tone: ToastTone,
+    pub remaining_seconds: u32,
+    pub is_clipboard_countdown: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct LockFormState {
+    pub tab: LockTab,
+    pub return_tab: LockTab,
+    pub show_advanced_path: bool,
+    pub vault_path: String,
+    pub passphrase: String,
+    pub confirm_passphrase: String,
+    pub show_passphrase: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub portable_info: Option<PortableVaultInfo>,
+    pub detected_folders: Vec<DetectedSyncFolder>,
+    pub recent_vaults: Vec<String>,
+    // Restore from Cloud fields
+    pub restore_provider: SyncProviderTab,
+    pub restore_folder_path: String,
+    pub restore_folder_filename: String,
+    pub restore_s3_endpoint: String,
+    pub restore_s3_region: String,
+    pub restore_s3_bucket: String,
+    pub restore_s3_key: String,
+    pub restore_s3_access_key: String,
+    pub restore_s3_secret_key: String,
+    pub restore_s3_path_style: bool,
+    pub restore_webdav_url: String,
+    pub restore_webdav_auth: WebDavAuthMode,
+    pub restore_webdav_user: String,
+    pub restore_webdav_pass: String,
+}
+
+impl LockFormState {
+    pub fn initial(prefs: &AppPreferences) -> Self {
+        Self::initial_with(
+            prefs,
+            detect_portable_vault(),
+            default_vault_path(),
+            detect_sync_folders(),
+        )
+    }
+
+    pub fn initial_with(
+        prefs: &AppPreferences,
+        portable_info: Option<PortableVaultInfo>,
+        default_path: PathBuf,
+        detected_folders: Vec<DetectedSyncFolder>,
+    ) -> Self {
+        let (vault_path, default_tab) = if let Some(ref p) = portable_info {
+            (
+                p.vault_path.to_string_lossy().into_owned(),
+                if p.exists {
+                    LockTab::Unlock
+                } else {
+                    LockTab::Create
+                },
+            )
+        } else if let Some(ref last) = prefs.last_vault_path {
+            if PathBuf::from(last).exists() {
+                (last.clone(), LockTab::Unlock)
+            } else {
+                let exists = default_path.exists();
+                (
+                    default_path.to_string_lossy().into_owned(),
+                    if exists {
+                        LockTab::Unlock
+                    } else {
+                        LockTab::Create
+                    },
+                )
+            }
+        } else {
+            let exists = default_path.exists();
+            (
+                default_path.to_string_lossy().into_owned(),
+                if exists {
+                    LockTab::Unlock
+                } else {
+                    LockTab::Create
+                },
+            )
+        };
+
+        let restore_folder_path = detected_folders
+            .first()
+            .map(|f| f.folder_path.clone())
+            .unwrap_or_default();
+
+        Self {
+            tab: default_tab,
+            return_tab: default_tab,
+            show_advanced_path: false,
+            vault_path,
+            passphrase: String::new(),
+            confirm_passphrase: String::new(),
+            show_passphrase: false,
+            busy: false,
+            error: None,
+            portable_info,
+            detected_folders,
+            recent_vaults: prefs.recent_vault_paths.clone(),
+            restore_provider: SyncProviderTab::Folder,
+            restore_folder_path,
+            restore_folder_filename: DEFAULT_SYNC_FILENAME.to_string(),
+            restore_s3_endpoint: String::new(),
+            restore_s3_region: "auto".to_string(),
+            restore_s3_bucket: String::new(),
+            restore_s3_key: DEFAULT_SYNC_FILENAME.to_string(),
+            restore_s3_access_key: String::new(),
+            restore_s3_secret_key: String::new(),
+            restore_s3_path_style: true,
+            restore_webdav_url: String::new(),
+            restore_webdav_auth: WebDavAuthMode::Basic,
+            restore_webdav_user: String::new(),
+            restore_webdav_pass: String::new(),
+        }
+    }
+
+    pub fn clear_secrets(&mut self) {
+        self.passphrase.clear();
+        self.confirm_passphrase.clear();
+        self.restore_s3_secret_key.clear();
+        self.restore_webdav_pass.clear();
+        self.show_passphrase = false;
+        self.show_advanced_path = false;
+        self.busy = false;
+        self.error = None;
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ItemEditorForm {
+    pub editing_item_id: Option<String>,
+    pub item_type: ItemType,
+    pub vault_id: String,
+    pub title: String,
+    pub favorite: bool,
+    pub tags_csv: String,
+    pub notes: String,
+    // Login fields
+    pub urls_csv: String,
+    pub username: String,
+    pub email: String,
+    pub password: String,
+    pub show_password: bool,
+    pub login_totp_secret: String,
+    // Inline password generator
+    pub show_generator: bool,
+    pub gen_passphrase_mode: bool,
+    pub gen_length: usize,
+    pub gen_words: usize,
+    pub gen_uppercase: bool,
+    pub gen_digits: bool,
+    pub gen_symbols: bool,
+    pub gen_avoid_ambiguous: bool,
+    pub gen_preview: String,
+    // Authenticator fields
+    pub otp_type: OtpType,
+    pub otp_issuer: String,
+    pub otp_account: String,
+    pub otp_secret: String,
+    pub otp_algorithm: OtpAlgorithm,
+    pub otp_digits: u32,
+    pub otp_period: String,
+    pub otp_counter: String,
+    // Bank / Card fields
+    pub institution_name: String,
+    pub account_holder: String,
+    pub customer_id: String,
+    pub netbanking_password: String,
+    pub account_number: String,
+    pub routing_code: String,
+    pub card_number: String,
+    pub expiry: String,
+    pub cvv: String,
+    pub atm_pin: String,
+    pub helpline_phone: String,
+    // Secure Note fields
+    pub document_type: String,
+    pub custom_fields: Vec<CustomField>,
+    pub error: Option<String>,
+}
+
+impl ItemEditorForm {
+    pub fn new_item(item_type: ItemType, vault_id: String) -> Self {
+        Self {
+            editing_item_id: None,
+            item_type,
+            vault_id,
+            title: String::new(),
+            favorite: false,
+            tags_csv: String::new(),
+            notes: String::new(),
+            urls_csv: String::new(),
+            username: String::new(),
+            email: String::new(),
+            password: String::new(),
+            show_password: false,
+            login_totp_secret: String::new(),
+            show_generator: false,
+            gen_passphrase_mode: false,
+            gen_length: 20,
+            gen_words: 5,
+            gen_uppercase: true,
+            gen_digits: true,
+            gen_symbols: true,
+            gen_avoid_ambiguous: false,
+            gen_preview: String::new(),
+            otp_type: OtpType::Totp,
+            otp_issuer: String::new(),
+            otp_account: String::new(),
+            otp_secret: String::new(),
+            otp_algorithm: OtpAlgorithm::Sha1,
+            otp_digits: 6,
+            otp_period: "30".to_string(),
+            otp_counter: "0".to_string(),
+            institution_name: String::new(),
+            account_holder: String::new(),
+            customer_id: String::new(),
+            netbanking_password: String::new(),
+            account_number: String::new(),
+            routing_code: String::new(),
+            card_number: String::new(),
+            expiry: String::new(),
+            cvv: String::new(),
+            atm_pin: String::new(),
+            helpline_phone: String::new(),
+            document_type: "Identity / Note".to_string(),
+            custom_fields: vec![CustomField {
+                id: Uuid::new_v4().to_string(),
+                label: "Reference Number".to_string(),
+                value: String::new(),
+                sensitive: false,
+            }],
+            error: None,
+        }
+    }
+
+    pub fn from_existing(item: &VaultItemView) -> Self {
+        let mut form = Self::new_item(item.item_type, item.vault_id.clone());
+        form.editing_item_id = Some(item.id.clone());
+        form.title = item.title.clone();
+        form.favorite = item.favorite;
+        form.tags_csv = item.tags.join(", ");
+        form.notes = item.notes.clone();
+
+        match &item.data {
+            ItemData::Login(l) => {
+                form.urls_csv = l.urls.join(", ");
+                form.username = l.username.clone();
+                form.email = l.email.clone();
+                form.password = l.password.clone();
+                if let Some(ref totp) = l.totp {
+                    form.login_totp_secret = totp.secret.clone();
+                }
+            }
+            ItemData::Authenticator(a) => {
+                form.otp_type = a.otp.otp_type;
+                form.otp_issuer = a.otp.issuer.clone();
+                form.otp_account = a.otp.account_name.clone();
+                form.otp_secret = a.otp.secret.clone();
+                form.otp_algorithm = a.otp.algorithm;
+                form.otp_digits = a.otp.digits;
+                form.otp_period = a.otp.period.to_string();
+                form.otp_counter = a.otp.counter.to_string();
+            }
+            ItemData::BankCard(b) => {
+                form.institution_name = b.institution_name.clone();
+                form.account_holder = b.account_holder.clone();
+                form.customer_id = b.customer_id.clone();
+                form.netbanking_password = b.netbanking_password.clone();
+                form.account_number = b.account_number.clone();
+                form.routing_code = b.routing_code.clone();
+                form.card_number = b.card_number.clone();
+                form.expiry = b.expiry.clone();
+                form.cvv = b.cvv.clone();
+                form.atm_pin = b.atm_pin.clone();
+                form.helpline_phone = b.helpline_phone.clone();
+            }
+            ItemData::SecureNote(s) => {
+                form.document_type = s.document_type.clone();
+                form.custom_fields = s.fields.clone();
+            }
+        }
+        form
+    }
+
+    pub fn build_input(&self) -> Result<VaultItemInput, String> {
+        let title = self.title.trim().to_string();
+        if title.is_empty() {
+            return Err("Title cannot be empty.".to_string());
+        }
+
+        let tags: Vec<String> = self
+            .tags_csv
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        let data = match self.item_type {
+            ItemType::Login => {
+                let urls: Vec<String> = self
+                    .urls_csv
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                let totp = if self.login_totp_secret.trim().is_empty() {
+                    None
+                } else {
+                    let raw = self.login_totp_secret.trim();
+                    if raw.starts_with("otpauth://") {
+                        let parsed = parse_any_otp_payload(raw)
+                            .map_err(|e| e.to_string())?
+                            .into_iter()
+                            .next();
+                        parsed
+                    } else {
+                        Some(OtpConfig {
+                            otp_type: OtpType::Totp,
+                            issuer: title.clone(),
+                            account_name: if !self.email.trim().is_empty() {
+                                self.email.trim().to_string()
+                            } else {
+                                self.username.trim().to_string()
+                            },
+                            secret: raw.to_string(),
+                            algorithm: OtpAlgorithm::Sha1,
+                            digits: 6,
+                            period: 30,
+                            counter: 0,
+                        })
+                    }
+                };
+                ItemData::Login(LoginData {
+                    urls,
+                    username: self.username.trim().to_string(),
+                    email: self.email.trim().to_string(),
+                    password: self.password.clone(),
+                    totp,
+                })
+            }
+            ItemType::Authenticator => {
+                let raw_secret = self.otp_secret.trim();
+                if raw_secret.is_empty() {
+                    return Err("OTP Secret or otpauth:// URI is required.".to_string());
+                }
+                let otp = if raw_secret.starts_with("otpauth://") {
+                    parse_any_otp_payload(raw_secret)
+                        .map_err(|e| e.to_string())?
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| "Invalid otpauth:// URI".to_string())?
+                } else {
+                    OtpConfig {
+                        otp_type: self.otp_type,
+                        issuer: if self.otp_issuer.trim().is_empty() {
+                            title.clone()
+                        } else {
+                            self.otp_issuer.trim().to_string()
+                        },
+                        account_name: self.otp_account.trim().to_string(),
+                        secret: raw_secret.to_string(),
+                        algorithm: self.otp_algorithm,
+                        digits: self.otp_digits,
+                        period: self.otp_period.trim().parse::<u64>().unwrap_or(30).max(10),
+                        counter: self.otp_counter.trim().parse::<u64>().unwrap_or(0),
+                    }
+                };
+                ItemData::Authenticator(AuthenticatorData { otp })
+            }
+            ItemType::BankCard => ItemData::BankCard(BankCardData {
+                institution_name: self.institution_name.trim().to_string(),
+                account_holder: self.account_holder.trim().to_string(),
+                customer_id: self.customer_id.trim().to_string(),
+                netbanking_password: self.netbanking_password.clone(),
+                account_number: self.account_number.trim().to_string(),
+                routing_code: self.routing_code.trim().to_string(),
+                card_number: self.card_number.trim().to_string(),
+                expiry: self.expiry.trim().to_string(),
+                cvv: self.cvv.trim().to_string(),
+                atm_pin: self.atm_pin.trim().to_string(),
+                helpline_phone: self.helpline_phone.trim().to_string(),
+            }),
+            ItemType::SecureNote => ItemData::SecureNote(SecureNoteData {
+                document_type: self.document_type.trim().to_string(),
+                fields: self
+                    .custom_fields
+                    .iter()
+                    .filter(|f| !f.label.trim().is_empty() || !f.value.trim().is_empty())
+                    .cloned()
+                    .collect(),
+            }),
+        };
+
+        Ok(VaultItemInput {
+            vault_id: self.vault_id.clone(),
+            title,
+            favorite: self.favorite,
+            tags,
+            notes: self.notes.clone(),
+            backup_codes: Vec::new(),
+            data,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CloudSyncForm {
+    // Section 1: BYOC Cloud Target
+    pub cloud_enabled: bool,
+    pub provider_tab: SyncProviderTab,
+    pub detected_cloud_folders: Vec<DetectedSyncFolder>,
+    pub folder_path: String,
+    pub folder_filename: String,
+    pub s3_endpoint: String,
+    pub s3_region: String,
+    pub s3_bucket: String,
+    pub s3_object_key: String,
+    pub s3_access_key_id: String,
+    pub s3_secret_access_key: String,
+    pub s3_has_existing_secret: bool,
+    pub s3_force_path_style: bool,
+    pub webdav_url: String,
+    pub webdav_auth_mode: WebDavAuthMode,
+    pub webdav_username: String,
+    pub webdav_password: String,
+    pub webdav_has_existing_secret: bool,
+    // Section 2: Optional USB Pendrive Mirror (Copy #3)
+    pub usb_enabled: bool,
+    pub detected_usb_drives: Vec<DetectedSyncFolder>,
+    pub usb_folder_path: String,
+    pub usb_file_name: String,
+    pub usb_label: Option<String>,
+    // Cadence & Status
+    pub auto_sync_on_save: bool,
+    pub auto_sync_interval_secs: u64,
+    pub testing: bool,
+    pub syncing: bool,
+    pub test_result: Option<ConnectionTestResult>,
+    pub error: Option<String>,
+}
+
+impl CloudSyncForm {
+    pub fn from_status(status: &SyncStatus) -> Self {
+        let detected_cloud_folders = detect_cloud_sync_folders();
+        let detected_usb_drives = detect_usb_drives();
+        let default_cloud_folder = detected_cloud_folders
+            .first()
+            .map(|f| f.folder_path.clone())
+            .unwrap_or_default();
+        let (default_usb_path, default_usb_label) = detected_usb_drives
+            .first()
+            .map(|u| (u.folder_path.clone(), Some(u.label.clone())))
+            .unwrap_or_else(|| (String::new(), None));
+
+        let cloud_enabled = if status.enabled {
+            status.cloud_enabled
+        } else {
+            true
+        };
+
+        let (usb_enabled, usb_folder_path, usb_file_name, usb_label) = match &status.usb_mirror {
+            Some(u) => (
+                u.enabled,
+                u.folder_path.clone(),
+                u.file_name.clone(),
+                u.label.clone(),
+            ),
+            None => (
+                false,
+                default_usb_path,
+                DEFAULT_SYNC_FILENAME.to_string(),
+                default_usb_label,
+            ),
+        };
+
+        let mut form = Self {
+            cloud_enabled,
+            provider_tab: SyncProviderTab::S3,
+            detected_cloud_folders,
+            folder_path: default_cloud_folder,
+            folder_filename: DEFAULT_SYNC_FILENAME.to_string(),
+            s3_endpoint: String::new(),
+            s3_region: "auto".to_string(),
+            s3_bucket: String::new(),
+            s3_object_key: DEFAULT_SYNC_FILENAME.to_string(),
+            s3_access_key_id: String::new(),
+            s3_secret_access_key: String::new(),
+            s3_has_existing_secret: false,
+            s3_force_path_style: true,
+            webdav_url: String::new(),
+            webdav_auth_mode: WebDavAuthMode::Basic,
+            webdav_username: String::new(),
+            webdav_password: String::new(),
+            webdav_has_existing_secret: false,
+            usb_enabled,
+            detected_usb_drives,
+            usb_folder_path,
+            usb_file_name,
+            usb_label,
+            auto_sync_on_save: status.auto_sync_on_save,
+            auto_sync_interval_secs: status.auto_sync_interval_secs,
+            testing: false,
+            syncing: status.syncing,
+            test_result: None,
+            error: status.last_error.clone(),
+        };
+
+        if !form.folder_path.is_empty() && status.config.is_none() {
+            form.provider_tab = SyncProviderTab::Folder;
+        }
+
+        if let Some(ref cfg) = status.config {
+            match cfg {
+                SyncProviderPublicConfig::Folder {
+                    folder_path,
+                    filename,
+                } => {
+                    form.provider_tab = SyncProviderTab::Folder;
+                    form.folder_path = folder_path.clone();
+                    form.folder_filename = filename.clone();
+                }
+                SyncProviderPublicConfig::S3 {
+                    endpoint_url,
+                    region,
+                    bucket,
+                    object_key,
+                    access_key_id,
+                    force_path_style,
+                    has_secret,
+                } => {
+                    form.provider_tab = SyncProviderTab::S3;
+                    form.s3_endpoint = endpoint_url.clone();
+                    form.s3_region = region.clone();
+                    form.s3_bucket = bucket.clone();
+                    form.s3_object_key = object_key.clone();
+                    form.s3_access_key_id = access_key_id.clone();
+                    form.s3_force_path_style = *force_path_style;
+                    form.s3_has_existing_secret = *has_secret;
+                }
+                SyncProviderPublicConfig::WebDav {
+                    url,
+                    username,
+                    auth_mode,
+                    has_secret,
+                } => {
+                    form.provider_tab = SyncProviderTab::WebDav;
+                    form.webdav_url = url.clone();
+                    form.webdav_username = username.clone();
+                    form.webdav_auth_mode = *auth_mode;
+                    form.webdav_has_existing_secret = *has_secret;
+                }
+            }
+        }
+        form
+    }
+
+    pub fn build_provider_config(&self) -> SyncProviderConfig {
+        match self.provider_tab {
+            SyncProviderTab::Folder => SyncProviderConfig::Folder(FolderSyncConfig {
+                folder_path: self.folder_path.clone(),
+                filename: self.folder_filename.clone(),
+            }),
+            SyncProviderTab::S3 => SyncProviderConfig::S3(S3SyncConfig {
+                endpoint_url: self.s3_endpoint.clone(),
+                region: self.s3_region.clone(),
+                bucket: self.s3_bucket.clone(),
+                object_key: self.s3_object_key.clone(),
+                access_key_id: self.s3_access_key_id.clone(),
+                secret_access_key: self.s3_secret_access_key.clone(),
+                force_path_style: self.s3_force_path_style,
+            }),
+            SyncProviderTab::WebDav => SyncProviderConfig::WebDav(WebDavSyncConfig {
+                url: self.webdav_url.clone(),
+                username: self.webdav_username.clone(),
+                password: self.webdav_password.clone(),
+                auth_mode: self.webdav_auth_mode,
+            }),
+        }
+    }
+
+    pub fn build_sync_config(&self) -> SyncConfig {
+        let provider = if self.cloud_enabled {
+            Some(self.build_provider_config())
+        } else {
+            None
+        };
+        let usb_mirror = if self.usb_enabled {
+            Some(UsbMirrorConfig {
+                enabled: true,
+                folder_path: self.usb_folder_path.clone(),
+                file_name: self.usb_file_name.clone(),
+                label: self.usb_label.clone(),
+            })
+        } else {
+            None
+        };
+        SyncConfig {
+            provider,
+            cloud_enabled: self.cloud_enabled,
+            usb_mirror,
+            auto_sync_on_save: self.auto_sync_on_save,
+            auto_sync_interval_secs: self.auto_sync_interval_secs,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ExportBackupForm {
+    pub selected_sub_vault_id: Option<String>,
+    pub export_wss_path: String,
+    pub export_wss_passphrase: String,
+    pub export_kdbx_path: String,
+    pub export_kdbx_passphrase: String,
+    pub import_wss_path: String,
+    pub import_wss_passphrase: String,
+    pub status_message: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SettingsForm {
+    pub current_passphrase: String,
+    pub new_passphrase: String,
+    pub confirm_passphrase: String,
+    pub error: Option<String>,
+    pub status_message: Option<String>,
+}
+
+// ============================================================================
+// MAIN ELM APPLICATION STATE
+// ============================================================================
+
+pub struct WssVaultApp {
+    pub vault: Arc<VaultManager>,
+    pub sync_engine: Arc<SyncEngine>,
+    pub prefs: AppPreferences,
+    pub theme_mode: ThemeMode,
+    pub snapshot: VaultSnapshot,
+    pub sync_status: SyncStatus,
+
+    // Lock screen
+    pub lock_form: LockFormState,
+
+    // Main workspace navigation & selection
+    pub filter: SidebarFilter,
+    pub search_query: String,
+    pub selected_item_id: Option<String>,
+    pub live_otps: Vec<LiveOtpEntry>,
+
+    // Sidebar new sub-vault quick form
+    pub adding_sub_vault: bool,
+    pub new_sub_vault_name: String,
+    pub new_sub_vault_color: String,
+
+    // Item Detail transient UI state (cleared on lock!)
+    pub revealed_fields: std::collections::HashSet<String>,
+    pub show_backup_import: bool,
+    pub backup_import_text: String,
+    pub confirm_delete_item: bool,
+
+    // Authenticator URI paste bar
+    pub show_otp_uri_input: bool,
+    pub otp_uri_input: String,
+
+    // Active modal + forms
+    pub active_modal: Option<ActiveModal>,
+    pub editor_form: Option<ItemEditorForm>,
+    pub cloud_sync_form: Option<CloudSyncForm>,
+    pub export_form: ExportBackupForm,
+    pub import_modal: ImportModalState,
+    pub settings_form: SettingsForm,
+    pub palette_query: String,
+
+    // Toast notification (includes 20s smart clipboard countdown)
+    pub toast: Option<ToastState>,
+}
+
+// ============================================================================
+// ELM MESSAGES
+// ============================================================================
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    // Lifecycle & Timers
+    TickOneSecond,
+    TickMaintenance,
+    EscapePressed,
+    ToggleTheme,
+
+    // Lock Screen
+    LockTabSelected(LockTab),
+    LockToggleAdvancedPath,
+    LockBackFromRestore,
+    LockVaultPathChanged(String),
+    LockPickVaultFile,
+    LockPickCreateFolder,
+    LockFolderChipSelected(String),
+    LockRecentVaultSelected(String),
+    LockPassphraseChanged(String),
+    LockConfirmPassphraseChanged(String),
+    LockToggleShowPassphrase,
+    LockSubmit,
+    VaultOpened(Result<VaultSnapshot, String>),
+    LockVault,
+
+    // Restore from Cloud (on Lock Screen)
+    RestoreProviderSelected(SyncProviderTab),
+    RestoreFolderPathChanged(String),
+    RestoreFolderFilenameChanged(String),
+    RestorePickFolder,
+    RestoreS3PresetApplied(&'static str),
+    RestoreS3EndpointChanged(String),
+    RestoreS3RegionChanged(String),
+    RestoreS3BucketChanged(String),
+    RestoreS3KeyChanged(String),
+    RestoreS3AccessKeyChanged(String),
+    RestoreS3SecretKeyChanged(String),
+    RestoreS3PathStyleToggled(bool),
+    RestoreWebDavPresetApplied(&'static str),
+    RestoreWebDavUrlChanged(String),
+    RestoreWebDavAuthChanged(WebDavAuthMode),
+    RestoreWebDavUserChanged(String),
+    RestoreWebDavPassChanged(String),
+    RestoreSubmit,
+
+    // Sidebar & Navigation
+    SelectFilter(SidebarFilter),
+    SearchChanged(String),
+    SelectItem(String),
+    ToggleAddSubVault,
+    NewSubVaultNameChanged(String),
+    NewSubVaultColorSelected(String),
+    CreateSubVaultSubmit,
+    DeleteSubVault(String),
+
+    // Item Actions
+    OpenNewItem(ItemType),
+    OpenEditSelectedItem,
+    ToggleFavorite(String),
+    RequestDeleteSelectedItem,
+    ConfirmDeleteSelectedItem,
+    CancelDeleteSelectedItem,
+    ToggleRevealField(String),
+    CopySecret { label: String, value: String },
+
+    // Backup codes
+    ToggleBackupImport,
+    BackupImportTextChanged(String),
+    SubmitBackupImport,
+    ToggleBackupCodeUsed(String, String),
+    DeleteBackupCode(String, String),
+
+    // Attachments
+    PickAndAddAttachment,
+    AttachmentPicked(Option<PathBuf>),
+    ExportAttachment(String, String),
+    AttachmentExportDone(Result<String, String>),
+    DeleteAttachment(String, String),
+
+    // Authenticator & QR
+    ToggleOtpUriInput,
+    OtpUriInputChanged(String),
+    ImportOtpUriSubmit,
+    CaptureScreenQr,
+    PickQrImageFile,
+    QrCaptured(Result<Vec<OtpConfig>, String>),
+    IncrementHotp(String),
+
+    // Item Editor Modal
+    CloseModal,
+    EditorTypeChanged(ItemType),
+    EditorVaultChanged(String),
+    EditorTitleChanged(String),
+    EditorFavoriteToggled(bool),
+    EditorTagsChanged(String),
+    EditorNotesChanged(String),
+    EditorUrlsChanged(String),
+    EditorUsernameChanged(String),
+    EditorEmailChanged(String),
+    EditorPasswordChanged(String),
+    EditorToggleShowPassword,
+    EditorLoginTotpChanged(String),
+    EditorToggleGenerator,
+    EditorGenModeToggled(bool),
+    EditorGenLengthChanged(usize),
+    EditorGenWordsChanged(usize),
+    EditorGenUpperToggled(bool),
+    EditorGenDigitsToggled(bool),
+    EditorGenSymbolsToggled(bool),
+    EditorGenAmbiguousToggled(bool),
+    EditorRegenerateSecret,
+    EditorApplyGeneratedSecret,
+    EditorOtpTypeChanged(OtpType),
+    EditorOtpIssuerChanged(String),
+    EditorOtpAccountChanged(String),
+    EditorOtpSecretChanged(String),
+    EditorOtpAlgorithmChanged(OtpAlgorithm),
+    EditorOtpDigitsChanged(u32),
+    EditorOtpPeriodChanged(String),
+    EditorOtpCounterChanged(String),
+    EditorBankInstitutionChanged(String),
+    EditorBankHolderChanged(String),
+    EditorBankCustomerIdChanged(String),
+    EditorBankNetbankingPassChanged(String),
+    EditorBankAccountNoChanged(String),
+    EditorBankRoutingChanged(String),
+    EditorBankCardNoChanged(String),
+    EditorBankExpiryChanged(String),
+    EditorBankCvvChanged(String),
+    EditorBankAtmPinChanged(String),
+    EditorBankHelplineChanged(String),
+    EditorNoteDocTypeChanged(String),
+    EditorAddCustomField,
+    EditorRemoveCustomField(usize),
+    EditorCustomFieldLabelChanged(usize, String),
+    EditorCustomFieldValueChanged(usize, String),
+    EditorCustomFieldSensitiveToggled(usize, bool),
+    EditorSave,
+
+    // Cloud Sync Modal & Background Sync (3-2-1 Multi-Target)
+    OpenCloudSyncModal,
+    SyncCloudEnabledToggled(bool),
+    SyncProviderTabSelected(SyncProviderTab),
+    SyncFolderChipSelected(String),
+    SyncFolderPathChanged(String),
+    SyncPickFolder,
+    SyncFolderFilenameChanged(String),
+    SyncS3PresetApplied(&'static str),
+    SyncS3EndpointChanged(String),
+    SyncS3RegionChanged(String),
+    SyncS3BucketChanged(String),
+    SyncS3KeyChanged(String),
+    SyncS3AccessKeyChanged(String),
+    SyncS3SecretKeyChanged(String),
+    SyncS3PathStyleToggled(bool),
+    SyncWebDavPresetApplied(&'static str),
+    SyncWebDavUrlChanged(String),
+    SyncWebDavAuthChanged(WebDavAuthMode),
+    SyncWebDavUserChanged(String),
+    SyncWebDavPassChanged(String),
+    SyncUsbEnabledToggled(bool),
+    SyncUsbChipSelected { folder_path: String, label: String },
+    SyncUsbPathChanged(String),
+    SyncUsbFilenameChanged(String),
+    SyncPickUsbFolder,
+    SyncRefreshUsbDrives,
+    SyncAutoSaveToggled(bool),
+    SyncIntervalChanged(u64),
+    SyncTestConnection,
+    SyncTestFinished(Result<ConnectionTestResult, String>),
+    SyncSaveAndRun,
+    SyncNowClicked,
+    SyncDisableClicked,
+    DebouncedSyncFire(u64),
+    SyncFinished(Result<SyncNowResponse, String>),
+
+    // Export / Backup Modal
+    OpenExportBackupModal,
+    ExportSubVaultSelected(Option<String>),
+    ExportWssPathChanged(String),
+    ExportPickWssDest,
+    ExportWssPassphraseChanged(String),
+    ExportWssSubmit,
+    ExportKdbxPathChanged(String),
+    ExportPickKdbxDest,
+    ExportKdbxPassphraseChanged(String),
+    ExportKdbxSubmit,
+    ImportWssPathChanged(String),
+    ImportPickWssSource,
+    ImportWssPassphraseChanged(String),
+    ImportWssSubmit,
+
+    // Universal Import Modal
+    OpenUniversalImportModal,
+    UniversalImportInputModeChanged(ImportInputMode),
+    UniversalImportFilePathChanged(String),
+    UniversalImportPickFile,
+    UniversalImportPasteChanged(String),
+    UniversalImportToggleFormatPicker,
+    UniversalImportFormatOverride(Option<ImportFormat>),
+    UniversalImportPassphraseChanged(String),
+    UniversalImportRunPreview,
+    UniversalImportVaultMappingMode(bool),
+    UniversalImportTargetVaultChanged(String),
+    UniversalImportDuplicatePolicy(DuplicatePolicy),
+    UniversalImportBackToPick,
+    UniversalImportApply,
+
+    // Settings Modal
+    OpenSettingsModal,
+    SettingsAutoLockChanged(u32),
+    SettingsClipboardSecondsChanged(u32),
+    SettingsCurrentPassChanged(String),
+    SettingsNewPassChanged(String),
+    SettingsConfirmPassChanged(String),
+    SettingsChangePassSubmit,
+    SettingsPassChanged(Result<VaultSnapshot, String>),
+
+    // Command Palette (Ctrl+K)
+    ToggleCommandPalette,
+    PaletteQueryChanged(String),
+    PaletteRunAction(PaletteAction),
+
+    // Misc
+    DismissToast,
+    Noop,
+}
+
+#[derive(Debug, Clone)]
+pub enum PaletteAction {
+    NewItem(ItemType),
+    GoToFilter(SidebarFilter),
+    SelectItem(String),
+    OpenCloudSync,
+    OpenExportBackup,
+    OpenUniversalImport,
+    OpenSettings,
+    ToggleTheme,
+    LockVault,
+    SyncNow,
+}
+
+impl WssVaultApp {
+    pub fn new() -> (Self, Task<Message>) {
+        let prefs = load_preferences();
+        let theme_mode = ThemeMode::from_pref(&prefs.theme);
+        let lock_form = LockFormState::initial(&prefs);
+
+        let app = Self {
+            vault: Arc::new(VaultManager::new()),
+            sync_engine: Arc::new(SyncEngine::new()),
+            prefs,
+            theme_mode,
+            snapshot: VaultSnapshot::locked(),
+            sync_status: SyncStatus::disabled(),
+            lock_form,
+            filter: SidebarFilter::All,
+            search_query: String::new(),
+            selected_item_id: None,
+            live_otps: Vec::new(),
+            adding_sub_vault: false,
+            new_sub_vault_name: String::new(),
+            new_sub_vault_color: "#E8CE00".to_string(),
+            revealed_fields: std::collections::HashSet::new(),
+            show_backup_import: false,
+            backup_import_text: String::new(),
+            confirm_delete_item: false,
+            show_otp_uri_input: false,
+            otp_uri_input: String::new(),
+            active_modal: None,
+            editor_form: None,
+            cloud_sync_form: None,
+            export_form: ExportBackupForm::default(),
+            import_modal: ImportModalState::default(),
+            settings_form: SettingsForm::default(),
+            palette_query: String::new(),
+            toast: None,
+        };
+
+        (app, Task::none())
+    }
+
+    pub fn title(&self) -> String {
+        if self.snapshot.unlocked {
+            if self.lock_form.portable_info.is_some() {
+                "WSS Vault — Portable USB".to_string()
+            } else {
+                "WSS Vault".to_string()
+            }
+        } else {
+            "WSS Vault — Locked".to_string()
+        }
+    }
+
+    pub fn theme(&self) -> Theme {
+        self.theme_mode.iced_theme()
+    }
+
+    /// 0% Idle CPU Discipline:
+    /// - Locked: keyboard listener only (0 timers).
+    /// - Unlocked: 15s lightweight maintenance tick (auto-lock + periodic sync).
+    /// - 1s tick ONLY when Authenticator view is visible, selected item has OTP, or toast countdown is active.
+    pub fn subscription(&self) -> Subscription<Message> {
+        let mut subs = Vec::new();
+
+        subs.push(keyboard::on_key_press(|key, modifiers: Modifiers| {
+            match key {
+                Key::Named(keyboard::key::Named::Escape) => Some(Message::EscapePressed),
+                Key::Character(ref c) if modifiers.command() => {
+                    if c.as_ref().eq_ignore_ascii_case("k") {
+                        Some(Message::ToggleCommandPalette)
+                    } else if c.as_ref().eq_ignore_ascii_case("l") {
+                        Some(Message::LockVault)
+                    } else if c.as_ref().eq_ignore_ascii_case("n") {
+                        Some(Message::OpenNewItem(ItemType::Login))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }
+        }));
+
+        if self.snapshot.unlocked {
+            subs.push(iced::time::every(Duration::from_secs(15)).map(|_| Message::TickMaintenance));
+            if self.needs_one_second_tick() {
+                subs.push(
+                    iced::time::every(Duration::from_secs(1)).map(|_| Message::TickOneSecond),
+                );
+            }
+        } else if self.toast.is_some() {
+            subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::TickOneSecond));
+        }
+
+        Subscription::batch(subs)
+    }
+
+    pub fn needs_one_second_tick(&self) -> bool {
+        if self.toast.is_some() {
+            return true;
+        }
+        if !self.snapshot.unlocked {
+            return false;
+        }
+        if matches!(self.filter, SidebarFilter::Authenticator) {
+            return true;
+        }
+        self.selected_item_has_otp()
+    }
+
+    pub fn selected_item_has_otp(&self) -> bool {
+        self.selected_item()
+            .map(|item| item.data.otp_config().is_some())
+            .unwrap_or(false)
+    }
+
+    pub fn filtered_items(&self) -> Vec<&VaultItemView> {
+        let query = self.search_query.trim().to_ascii_lowercase();
+        self.snapshot
+            .items
+            .iter()
+            .filter(|item| match &self.filter {
+                SidebarFilter::All => true,
+                SidebarFilter::Favorites => item.favorite,
+                SidebarFilter::Logins => item.item_type == ItemType::Login,
+                SidebarFilter::Authenticator => {
+                    item.item_type == ItemType::Authenticator || item.data.otp_config().is_some()
+                }
+                SidebarFilter::BankCards => item.item_type == ItemType::BankCard,
+                SidebarFilter::SecureNotes => item.item_type == ItemType::SecureNote,
+                SidebarFilter::SubVault(vid) => &item.vault_id == vid,
+            })
+            .filter(|item| {
+                if query.is_empty() {
+                    return true;
+                }
+                if item.title.to_ascii_lowercase().contains(&query) {
+                    return true;
+                }
+                if item
+                    .tags
+                    .iter()
+                    .any(|t| t.to_ascii_lowercase().contains(&query))
+                {
+                    return true;
+                }
+                match &item.data {
+                    ItemData::Login(l) => {
+                        l.username.to_ascii_lowercase().contains(&query)
+                            || l.email.to_ascii_lowercase().contains(&query)
+                            || l.urls
+                                .iter()
+                                .any(|u| u.to_ascii_lowercase().contains(&query))
+                    }
+                    ItemData::Authenticator(a) => {
+                        a.otp.issuer.to_ascii_lowercase().contains(&query)
+                            || a.otp.account_name.to_ascii_lowercase().contains(&query)
+                    }
+                    ItemData::BankCard(b) => {
+                        b.institution_name.to_ascii_lowercase().contains(&query)
+                            || b.account_holder.to_ascii_lowercase().contains(&query)
+                    }
+                    ItemData::SecureNote(s) => {
+                        s.document_type.to_ascii_lowercase().contains(&query)
+                    }
+                }
+            })
+            .collect()
+    }
+
+    pub fn selected_item(&self) -> Option<&VaultItemView> {
+        let id = self.selected_item_id.as_deref()?;
+        self.snapshot.items.iter().find(|i| i.id == id)
+    }
+
+    /// True when the unlocked vault has no items yet (non-Authenticator view),
+    /// signaling the workspace to render the calm Quick Start welcome state.
+    pub fn is_empty_vault_welcome(&self) -> bool {
+        self.snapshot.unlocked
+            && self.snapshot.items.is_empty()
+            && !matches!(self.filter, SidebarFilter::Authenticator)
+    }
+
+    #[cfg(test)]
+    pub fn should_show_quick_start(&self) -> bool {
+        self.is_empty_vault_welcome() && self.active_modal.is_none()
+    }
+
+    pub fn live_otp_for_item(&self, item_id: &str) -> Option<&LiveOtpEntry> {
+        self.live_otps.iter().find(|e| e.item_id == item_id)
+    }
+
+    pub fn default_sub_vault_id(&self) -> String {
+        if let SidebarFilter::SubVault(ref vid) = self.filter {
+            return vid.clone();
+        }
+        self.snapshot
+            .settings
+            .default_vault_id
+            .clone()
+            .or_else(|| self.snapshot.vaults.first().map(|v| v.id.clone()))
+            .unwrap_or_default()
+    }
+
+    pub fn passphrase_strength(&self) -> PasswordStrength {
+        evaluate_password_strength(&self.lock_form.passphrase)
+    }
+
+    fn refresh_live_otps(&mut self) {
+        if self.snapshot.unlocked {
+            self.live_otps = self.vault.get_live_otps(None).unwrap_or_default();
+        } else {
+            self.live_otps.clear();
+        }
+    }
+
+    fn apply_snapshot(&mut self, snap: VaultSnapshot) {
+        let was_locked = !self.snapshot.unlocked;
+        self.snapshot = snap;
+        self.sync_status = self.sync_engine.get_status(&self.vault);
+        self.refresh_live_otps();
+
+        if self.snapshot.unlocked {
+            let keep_selected = self
+                .selected_item_id
+                .as_deref()
+                .map(|id| self.snapshot.items.iter().any(|i| i.id == id))
+                .unwrap_or(false);
+            if !keep_selected || was_locked {
+                self.selected_item_id = self.filtered_items().first().map(|i| i.id.clone());
+            }
+        } else {
+            self.clear_unlocked_ui_state();
+        }
+    }
+
+    /// Clears every in-memory secret, reveal flag, modal form, and snapshot item upon lock.
+    pub fn clear_unlocked_ui_state(&mut self) {
+        self.snapshot = VaultSnapshot::locked();
+        self.sync_status = SyncStatus::disabled();
+        self.selected_item_id = None;
+        self.live_otps.clear();
+        self.revealed_fields.clear();
+        self.search_query.clear();
+        self.show_backup_import = false;
+        self.backup_import_text.clear();
+        self.confirm_delete_item = false;
+        self.show_otp_uri_input = false;
+        self.otp_uri_input.clear();
+        self.active_modal = None;
+        self.editor_form = None;
+        self.cloud_sync_form = None;
+        self.export_form = ExportBackupForm::default();
+        self.import_modal.clear_secrets();
+        self.import_modal = ImportModalState::default();
+        self.settings_form = SettingsForm::default();
+        self.palette_query.clear();
+        self.adding_sub_vault = false;
+        self.new_sub_vault_name.clear();
+        self.lock_form.clear_secrets();
+    }
+
+    fn set_toast(
+        &mut self,
+        title: impl Into<String>,
+        detail: Option<String>,
+        tone: ToastTone,
+        seconds: u32,
+        is_clipboard_countdown: bool,
+    ) {
+        self.toast = Some(ToastState {
+            title: title.into(),
+            detail,
+            tone,
+            remaining_seconds: seconds,
+            is_clipboard_countdown,
+        });
+    }
+
+    fn schedule_debounced_sync(&self) -> Task<Message> {
+        let Some((gen, delay)) = self.sync_engine.begin_debounced_sync(&self.vault) else {
+            return Task::none();
+        };
+        Task::perform(
+            async move {
+                tokio::time::sleep(delay).await;
+                gen
+            },
+            Message::DebouncedSyncFire,
+        )
+    }
+
+    fn trigger_sync_task(&mut self, background: bool) -> Task<Message> {
+        let vault = Arc::clone(&self.vault);
+        let engine = Arc::clone(&self.sync_engine);
+        self.sync_status.syncing = true;
+        if let Some(ref mut f) = self.cloud_sync_form {
+            f.syncing = true;
+            f.error = None;
+        }
+        Task::perform(
+            async move {
+                engine
+                    .sync_now(&vault, background)
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            Message::SyncFinished,
+        )
+    }
+
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Noop => Task::none(),
+
+            Message::TickOneSecond => {
+                if self.snapshot.unlocked {
+                    self.refresh_live_otps();
+                }
+                if let Some(ref mut t) = self.toast {
+                    if t.remaining_seconds <= 1 {
+                        self.toast = None;
+                    } else {
+                        t.remaining_seconds -= 1;
+                    }
+                }
+                Task::none()
+            }
+
+            Message::TickMaintenance => {
+                if !self.snapshot.unlocked {
+                    return Task::none();
+                }
+                if self.vault.check_auto_lock() {
+                    self.sync_engine.mark_locked();
+                    self.clear_unlocked_ui_state();
+                    self.set_toast(
+                        "Vault auto-locked",
+                        Some("Locked due to inactivity".to_string()),
+                        ToastTone::Warn,
+                        5,
+                        false,
+                    );
+                    return Task::none();
+                }
+                if self.sync_engine.should_run_periodic_sync(&self.vault) {
+                    return self.trigger_sync_task(true);
+                }
+                Task::none()
+            }
+
+            Message::EscapePressed => {
+                if self.active_modal.is_some() {
+                    self.active_modal = None;
+                    self.editor_form = None;
+                    self.cloud_sync_form = None;
+                    self.import_modal.clear_secrets();
+                    self.palette_query.clear();
+                } else if self.confirm_delete_item {
+                    self.confirm_delete_item = false;
+                } else if self.show_otp_uri_input {
+                    self.show_otp_uri_input = false;
+                }
+                Task::none()
+            }
+
+            Message::ToggleTheme => {
+                self.theme_mode = self.theme_mode.toggled();
+                self.prefs.theme = self.theme_mode.as_pref().to_string();
+                let _ = save_preferences(&self.prefs);
+                Task::none()
+            }
+
+            // ===================== LOCK SCREEN =====================
+            Message::LockTabSelected(tab) => {
+                if tab == LockTab::RestoreCloud && self.lock_form.tab != LockTab::RestoreCloud {
+                    self.lock_form.return_tab = self.lock_form.tab;
+                } else if tab != LockTab::RestoreCloud {
+                    self.lock_form.return_tab = tab;
+                }
+                self.lock_form.tab = tab;
+                self.lock_form.show_advanced_path = false;
+                self.lock_form.error = None;
+                if matches!(tab, LockTab::Create | LockTab::RestoreCloud)
+                    && self.lock_form.portable_info.is_none()
+                {
+                    let cur = PathBuf::from(self.lock_form.vault_path.trim());
+                    let is_removable = extract_usb_mount_root(&cur).is_some();
+                    if self.lock_form.vault_path.trim().is_empty()
+                        || is_removable
+                        || (tab == LockTab::Create && cur.exists())
+                    {
+                        self.lock_form.vault_path =
+                            default_vault_path().to_string_lossy().into_owned();
+                    }
+                }
+                Task::none()
+            }
+
+            Message::LockToggleAdvancedPath => {
+                self.lock_form.show_advanced_path = !self.lock_form.show_advanced_path;
+                Task::none()
+            }
+
+            Message::LockBackFromRestore => {
+                self.lock_form.tab = self.lock_form.return_tab;
+                self.lock_form.show_advanced_path = false;
+                self.lock_form.error = None;
+                Task::none()
+            }
+
+            Message::LockVaultPathChanged(v) => {
+                self.lock_form.vault_path = v;
+                self.lock_form.error = None;
+                Task::none()
+            }
+
+            Message::LockFolderChipSelected(folder_path) => {
+                let p = PathBuf::from(&folder_path).join(DEFAULT_SYNC_FILENAME);
+                self.lock_form.vault_path = p.to_string_lossy().into_owned();
+                self.lock_form.error = None;
+                Task::none()
+            }
+
+            Message::LockRecentVaultSelected(path) => {
+                self.lock_form.vault_path = path;
+                self.lock_form.tab = LockTab::Unlock;
+                self.lock_form.return_tab = LockTab::Unlock;
+                self.lock_form.show_advanced_path = false;
+                self.lock_form.error = None;
+                Task::none()
+            }
+
+            Message::LockPickVaultFile => Task::perform(
+                async {
+                    rfd::AsyncFileDialog::new()
+                        .set_title("Open WSS Vault File")
+                        .add_filter("WSS Vault", &["wssvault"])
+                        .pick_file()
+                        .await
+                        .map(|h| h.path().to_string_lossy().into_owned())
+                },
+                |opt| match opt {
+                    Some(path) => Message::LockVaultPathChanged(path),
+                    None => Message::Noop,
+                },
+            ),
+
+            Message::LockPickCreateFolder => Task::perform(
+                async {
+                    rfd::AsyncFileDialog::new()
+                        .set_title("Choose Vault Folder")
+                        .pick_folder()
+                        .await
+                        .map(|h| h.path().to_string_lossy().into_owned())
+                },
+                |opt| match opt {
+                    Some(folder) => Message::LockFolderChipSelected(folder),
+                    None => Message::Noop,
+                },
+            ),
+
+            Message::LockPassphraseChanged(v) => {
+                self.lock_form.passphrase = v;
+                self.lock_form.error = None;
+                Task::none()
+            }
+
+            Message::LockConfirmPassphraseChanged(v) => {
+                self.lock_form.confirm_passphrase = v;
+                self.lock_form.error = None;
+                Task::none()
+            }
+
+            Message::LockToggleShowPassphrase => {
+                self.lock_form.show_passphrase = !self.lock_form.show_passphrase;
+                Task::none()
+            }
+
+            Message::LockSubmit => {
+                if self.lock_form.busy {
+                    return Task::none();
+                }
+                let path_str = self.lock_form.vault_path.trim().to_string();
+                let pass = self.lock_form.passphrase.clone();
+                if path_str.is_empty() {
+                    self.lock_form.error = Some("Vault file path cannot be empty.".to_string());
+                    return Task::none();
+                }
+                if pass.is_empty() {
+                    self.lock_form.error = Some("Enter your master passphrase.".to_string());
+                    return Task::none();
+                }
+
+                let is_create = self.lock_form.tab == LockTab::Create;
+                if is_create {
+                    if pass.len() < 8 {
+                        self.lock_form.error = Some(
+                            "Master passphrase must be at least 8 characters long.".to_string(),
+                        );
+                        return Task::none();
+                    }
+                    if pass != self.lock_form.confirm_passphrase {
+                        self.lock_form.error = Some("Passphrases do not match.".to_string());
+                        return Task::none();
+                    }
+                }
+
+                self.lock_form.busy = true;
+                self.lock_form.error = None;
+                let vault = Arc::clone(&self.vault);
+
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let pb = PathBuf::from(&path_str);
+                            let res = if is_create {
+                                vault.create_vault_file(&pb, &pass)
+                            } else {
+                                vault.unlock_vault(&pb, &pass)
+                            };
+                            if res.is_ok() {
+                                record_recent_vault(&path_str);
+                            }
+                            res.map_err(|e| e.to_string())
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("Task failed: {e}")))
+                    },
+                    Message::VaultOpened,
+                )
+            }
+
+            Message::VaultOpened(res) => {
+                self.lock_form.busy = false;
+                match res {
+                    Ok(snap) => {
+                        self.lock_form.clear_secrets();
+                        if let Some(ref opened_path) = snap.file_path {
+                            self.lock_form.vault_path = opened_path.clone();
+                        }
+                        self.lock_form.tab = LockTab::Unlock;
+                        self.lock_form.return_tab = LockTab::Unlock;
+                        self.prefs = load_preferences();
+                        self.lock_form.recent_vaults = self.prefs.recent_vault_paths.clone();
+                        self.apply_snapshot(snap);
+                        let toast_detail = self
+                            .snapshot
+                            .file_path
+                            .as_deref()
+                            .map(views::lock_screen::vault_filename);
+                        self.set_toast(
+                            "Vault unlocked",
+                            toast_detail,
+                            ToastTone::Ok,
+                            4,
+                            false,
+                        );
+                    }
+                    Err(err) => {
+                        self.lock_form.error = Some(err);
+                    }
+                }
+                Task::none()
+            }
+
+            Message::LockVault => {
+                if !self.snapshot.unlocked {
+                    return Task::none();
+                }
+                let _ = self.vault.lock();
+                self.sync_engine.mark_locked();
+                self.clear_unlocked_ui_state();
+                self.set_toast(
+                    "Vault locked",
+                    Some("All secrets zeroized from memory".to_string()),
+                    ToastTone::Accent,
+                    4,
+                    false,
+                );
+                Task::none()
+            }
+
+            // ===================== RESTORE FROM CLOUD =====================
+            Message::RestoreProviderSelected(tab) => {
+                self.lock_form.restore_provider = tab;
+                self.lock_form.error = None;
+                Task::none()
+            }
+            Message::RestoreFolderPathChanged(v) => {
+                self.lock_form.restore_folder_path = v;
+                Task::none()
+            }
+            Message::RestoreFolderFilenameChanged(v) => {
+                self.lock_form.restore_folder_filename = v;
+                Task::none()
+            }
+            Message::RestorePickFolder => Task::perform(
+                async {
+                    rfd::AsyncFileDialog::new()
+                        .set_title("Choose Remote Sync Folder")
+                        .pick_folder()
+                        .await
+                        .map(|h| h.path().to_string_lossy().into_owned())
+                },
+                |opt| match opt {
+                    Some(p) => Message::RestoreFolderPathChanged(p),
+                    None => Message::Noop,
+                },
+            ),
+            Message::RestoreS3PresetApplied(preset) => {
+                match preset {
+                    "r2" => {
+                        self.lock_form.restore_s3_endpoint =
+                            "https://<account-id>.r2.cloudflarestorage.com".to_string();
+                        self.lock_form.restore_s3_region = "auto".to_string();
+                        self.lock_form.restore_s3_path_style = true;
+                    }
+                    "s3" => {
+                        self.lock_form.restore_s3_endpoint =
+                            "https://s3.us-east-1.amazonaws.com".to_string();
+                        self.lock_form.restore_s3_region = "us-east-1".to_string();
+                        self.lock_form.restore_s3_path_style = false;
+                    }
+                    "b2" => {
+                        self.lock_form.restore_s3_endpoint =
+                            "https://s3.us-west-004.backblazeb2.com".to_string();
+                        self.lock_form.restore_s3_region = "us-west-004".to_string();
+                        self.lock_form.restore_s3_path_style = true;
+                    }
+                    _ => {
+                        self.lock_form.restore_s3_endpoint =
+                            "https://minio.example.com:9000".to_string();
+                        self.lock_form.restore_s3_region = "us-east-1".to_string();
+                        self.lock_form.restore_s3_path_style = true;
+                    }
+                }
+                Task::none()
+            }
+            Message::RestoreS3EndpointChanged(v) => {
+                self.lock_form.restore_s3_endpoint = v;
+                Task::none()
+            }
+            Message::RestoreS3RegionChanged(v) => {
+                self.lock_form.restore_s3_region = v;
+                Task::none()
+            }
+            Message::RestoreS3BucketChanged(v) => {
+                self.lock_form.restore_s3_bucket = v;
+                Task::none()
+            }
+            Message::RestoreS3KeyChanged(v) => {
+                self.lock_form.restore_s3_key = v;
+                Task::none()
+            }
+            Message::RestoreS3AccessKeyChanged(v) => {
+                self.lock_form.restore_s3_access_key = v;
+                Task::none()
+            }
+            Message::RestoreS3SecretKeyChanged(v) => {
+                self.lock_form.restore_s3_secret_key = v;
+                Task::none()
+            }
+            Message::RestoreS3PathStyleToggled(v) => {
+                self.lock_form.restore_s3_path_style = v;
+                Task::none()
+            }
+            Message::RestoreWebDavPresetApplied(preset) => {
+                self.lock_form.restore_webdav_url = match preset {
+                    "nextcloud" => "https://cloud.example.com/remote.php/dav/files/<user>/WSSVault/wss-vault.wssvault".to_string(),
+                    "hetzner" => "https://u123456.your-storagebox.de/WSSVault/wss-vault.wssvault".to_string(),
+                    _ => "https://app.koofr.net/dav/Koofr/WSSVault/wss-vault.wssvault".to_string(),
+                };
+                Task::none()
+            }
+            Message::RestoreWebDavUrlChanged(v) => {
+                self.lock_form.restore_webdav_url = v;
+                Task::none()
+            }
+            Message::RestoreWebDavAuthChanged(m) => {
+                self.lock_form.restore_webdav_auth = m;
+                Task::none()
+            }
+            Message::RestoreWebDavUserChanged(v) => {
+                self.lock_form.restore_webdav_user = v;
+                Task::none()
+            }
+            Message::RestoreWebDavPassChanged(v) => {
+                self.lock_form.restore_webdav_pass = v;
+                Task::none()
+            }
+            Message::RestoreSubmit => {
+                if self.lock_form.busy {
+                    return Task::none();
+                }
+                let dest_path = self.lock_form.vault_path.trim().to_string();
+                let pass = self.lock_form.passphrase.clone();
+                if dest_path.is_empty() || pass.is_empty() {
+                    self.lock_form.error = Some(
+                        "Enter both the local destination vault path and your master passphrase."
+                            .to_string(),
+                    );
+                    return Task::none();
+                }
+
+                let provider = match self.lock_form.restore_provider {
+                    SyncProviderTab::Folder => SyncProviderConfig::Folder(FolderSyncConfig {
+                        folder_path: self.lock_form.restore_folder_path.clone(),
+                        filename: self.lock_form.restore_folder_filename.clone(),
+                    }),
+                    SyncProviderTab::S3 => SyncProviderConfig::S3(S3SyncConfig {
+                        endpoint_url: self.lock_form.restore_s3_endpoint.clone(),
+                        region: self.lock_form.restore_s3_region.clone(),
+                        bucket: self.lock_form.restore_s3_bucket.clone(),
+                        object_key: self.lock_form.restore_s3_key.clone(),
+                        access_key_id: self.lock_form.restore_s3_access_key.clone(),
+                        secret_access_key: self.lock_form.restore_s3_secret_key.clone(),
+                        force_path_style: self.lock_form.restore_s3_path_style,
+                    }),
+                    SyncProviderTab::WebDav => SyncProviderConfig::WebDav(WebDavSyncConfig {
+                        url: self.lock_form.restore_webdav_url.clone(),
+                        username: self.lock_form.restore_webdav_user.clone(),
+                        password: self.lock_form.restore_webdav_pass.clone(),
+                        auth_mode: self.lock_form.restore_webdav_auth,
+                    }),
+                };
+
+                let config = SyncConfig::cloud_only(provider);
+
+                self.lock_form.busy = true;
+                self.lock_form.error = None;
+                let vault = Arc::clone(&self.vault);
+                let engine = Arc::clone(&self.sync_engine);
+
+                Task::perform(
+                    async move {
+                        let pb = PathBuf::from(&dest_path);
+                        let res = engine
+                            .bootstrap_from_cloud(&vault, &pb, &pass, config)
+                            .await;
+                        if res.is_ok() {
+                            record_recent_vault(&dest_path);
+                        }
+                        res.map_err(|e| e.to_string())
+                    },
+                    Message::VaultOpened,
+                )
+            }
+
+            // ===================== SIDEBAR & NAVIGATION =====================
+            Message::SelectFilter(filter) => {
+                let _ = self.vault.touch_activity();
+                self.filter = filter;
+                self.confirm_delete_item = false;
+                self.revealed_fields.clear();
+                let visible = self.filtered_items();
+                let keep = self
+                    .selected_item_id
+                    .as_deref()
+                    .map(|id| visible.iter().any(|i| i.id == id))
+                    .unwrap_or(false);
+                if !keep {
+                    self.selected_item_id = visible.first().map(|i| i.id.clone());
+                }
+                if matches!(self.filter, SidebarFilter::Authenticator) {
+                    self.refresh_live_otps();
+                }
+                Task::none()
+            }
+
+            Message::SearchChanged(q) => {
+                self.search_query = q;
+                let visible = self.filtered_items();
+                let keep = self
+                    .selected_item_id
+                    .as_deref()
+                    .map(|id| visible.iter().any(|i| i.id == id))
+                    .unwrap_or(false);
+                if !keep {
+                    self.selected_item_id = visible.first().map(|i| i.id.clone());
+                }
+                Task::none()
+            }
+
+            Message::SelectItem(id) => {
+                let _ = self.vault.touch_activity();
+                self.selected_item_id = Some(id);
+                self.revealed_fields.clear();
+                self.confirm_delete_item = false;
+                self.show_backup_import = false;
+                self.refresh_live_otps();
+                Task::none()
+            }
+
+            Message::ToggleAddSubVault => {
+                self.adding_sub_vault = !self.adding_sub_vault;
+                self.new_sub_vault_name.clear();
+                Task::none()
+            }
+
+            Message::NewSubVaultNameChanged(v) => {
+                self.new_sub_vault_name = v;
+                Task::none()
+            }
+
+            Message::NewSubVaultColorSelected(hex) => {
+                self.new_sub_vault_color = hex;
+                Task::none()
+            }
+
+            Message::CreateSubVaultSubmit => {
+                let name = self.new_sub_vault_name.trim().to_string();
+                if name.is_empty() {
+                    return Task::none();
+                }
+                match self.vault.create_sub_vault(
+                    name.clone(),
+                    "folder".to_string(),
+                    self.new_sub_vault_color.clone(),
+                ) {
+                    Ok(snap) => {
+                        self.adding_sub_vault = false;
+                        self.new_sub_vault_name.clear();
+                        self.apply_snapshot(snap);
+                        self.set_toast(
+                            format!("Created vault \"{name}\""),
+                            None,
+                            ToastTone::Ok,
+                            4,
+                            false,
+                        );
+                        self.schedule_debounced_sync()
+                    }
+                    Err(e) => {
+                        self.set_toast("Vault creation failed", Some(e.to_string()), ToastTone::Danger, 5, false);
+                        Task::none()
+                    }
+                }
+            }
+
+            Message::DeleteSubVault(vid) => {
+                match self.vault.delete_sub_vault(&vid) {
+                    Ok(snap) => {
+                        if matches!(self.filter, SidebarFilter::SubVault(ref cur) if cur == &vid) {
+                            self.filter = SidebarFilter::All;
+                        }
+                        self.apply_snapshot(snap);
+                        self.set_toast("Sub-vault deleted", None, ToastTone::Accent, 4, false);
+                        self.schedule_debounced_sync()
+                    }
+                    Err(e) => {
+                        self.set_toast("Cannot delete vault", Some(e.to_string()), ToastTone::Danger, 5, false);
+                        Task::none()
+                    }
+                }
+            }
+
+            // ===================== ITEM ACTIONS =====================
+            Message::OpenNewItem(item_type) => {
+                if !self.snapshot.unlocked {
+                    return Task::none();
+                }
+                let vid = self.default_sub_vault_id();
+                self.editor_form = Some(ItemEditorForm::new_item(item_type, vid));
+                self.active_modal = Some(ActiveModal::ItemEditor);
+                Task::none()
+            }
+
+            Message::OpenEditSelectedItem => {
+                if let Some(item) = self.selected_item().cloned() {
+                    self.editor_form = Some(ItemEditorForm::from_existing(&item));
+                    self.active_modal = Some(ActiveModal::ItemEditor);
+                }
+                Task::none()
+            }
+
+            Message::ToggleFavorite(item_id) => match self.vault.toggle_favorite(&item_id) {
+                Ok(snap) => {
+                    self.apply_snapshot(snap);
+                    self.schedule_debounced_sync()
+                }
+                Err(e) => {
+                    self.set_toast("Error", Some(e.to_string()), ToastTone::Danger, 4, false);
+                    Task::none()
+                }
+            },
+
+            Message::RequestDeleteSelectedItem => {
+                self.confirm_delete_item = true;
+                Task::none()
+            }
+
+            Message::CancelDeleteSelectedItem => {
+                self.confirm_delete_item = false;
+                Task::none()
+            }
+
+            Message::ConfirmDeleteSelectedItem => {
+                let Some(id) = self.selected_item_id.clone() else {
+                    return Task::none();
+                };
+                self.confirm_delete_item = false;
+                match self.vault.delete_item(&id) {
+                    Ok(snap) => {
+                        self.apply_snapshot(snap);
+                        self.set_toast("Item deleted", None, ToastTone::Accent, 4, false);
+                        self.schedule_debounced_sync()
+                    }
+                    Err(e) => {
+                        self.set_toast("Delete failed", Some(e.to_string()), ToastTone::Danger, 5, false);
+                        Task::none()
+                    }
+                }
+            }
+
+            Message::ToggleRevealField(key) => {
+                if !self.revealed_fields.remove(&key) {
+                    self.revealed_fields.insert(key);
+                }
+                Task::none()
+            }
+
+            Message::CopySecret { label, value } => {
+                let clear_secs = self.vault.get_clipboard_clear_seconds();
+                match copy_secret_with_autoclear(&value, clear_secs) {
+                    Ok(()) => {
+                        let _ = self.vault.touch_activity();
+                        self.set_toast(
+                            format!("Copied {label}"),
+                            Some(format!("Clipboard auto-clears in {clear_secs}s")),
+                            ToastTone::Accent,
+                            clear_secs.max(4),
+                            true,
+                        );
+                    }
+                    Err(e) => {
+                        self.set_toast("Clipboard error", Some(e.to_string()), ToastTone::Danger, 5, false);
+                    }
+                }
+                Task::none()
+            }
+
+            // ===================== BACKUP CODES =====================
+            Message::ToggleBackupImport => {
+                self.show_backup_import = !self.show_backup_import;
+                self.backup_import_text.clear();
+                Task::none()
+            }
+
+            Message::BackupImportTextChanged(v) => {
+                self.backup_import_text = v;
+                Task::none()
+            }
+
+            Message::SubmitBackupImport => {
+                let Some(item_id) = self.selected_item_id.clone() else {
+                    return Task::none();
+                };
+                match self
+                    .vault
+                    .import_backup_codes(&item_id, &self.backup_import_text)
+                {
+                    Ok(snap) => {
+                        self.show_backup_import = false;
+                        self.backup_import_text.clear();
+                        self.apply_snapshot(snap);
+                        self.set_toast("Backup codes imported", None, ToastTone::Ok, 4, false);
+                        self.schedule_debounced_sync()
+                    }
+                    Err(e) => {
+                        self.set_toast("Import failed", Some(e.to_string()), ToastTone::Danger, 5, false);
+                        Task::none()
+                    }
+                }
+            }
+
+            Message::ToggleBackupCodeUsed(item_id, code_id) => {
+                match self.vault.toggle_backup_code_used(&item_id, &code_id) {
+                    Ok(snap) => {
+                        self.apply_snapshot(snap);
+                        self.schedule_debounced_sync()
+                    }
+                    Err(e) => {
+                        self.set_toast("Error", Some(e.to_string()), ToastTone::Danger, 4, false);
+                        Task::none()
+                    }
+                }
+            }
+
+            Message::DeleteBackupCode(item_id, code_id) => {
+                match self.vault.delete_backup_code(&item_id, &code_id) {
+                    Ok(snap) => {
+                        self.apply_snapshot(snap);
+                        self.schedule_debounced_sync()
+                    }
+                    Err(e) => {
+                        self.set_toast("Error", Some(e.to_string()), ToastTone::Danger, 4, false);
+                        Task::none()
+                    }
+                }
+            }
+
+            // ===================== ATTACHMENTS =====================
+            Message::PickAndAddAttachment => Task::perform(
+                async {
+                    rfd::AsyncFileDialog::new()
+                        .set_title("Attach Encrypted File (Max 10 MiB)")
+                        .pick_file()
+                        .await
+                        .map(|h| h.path().to_path_buf())
+                },
+                Message::AttachmentPicked,
+            ),
+
+            Message::AttachmentPicked(opt) => {
+                let Some(path) = opt else {
+                    return Task::none();
+                };
+                let Some(item_id) = self.selected_item_id.clone() else {
+                    return Task::none();
+                };
+                match self.vault.add_attachment_from_path(&item_id, &path) {
+                    Ok((meta, snap)) => {
+                        self.apply_snapshot(snap);
+                        self.set_toast(
+                            format!("Attached {}", meta.filename),
+                            Some("Encrypted with vault AEAD".to_string()),
+                            ToastTone::Ok,
+                            4,
+                            false,
+                        );
+                        self.schedule_debounced_sync()
+                    }
+                    Err(e) => {
+                        self.set_toast("Attachment failed", Some(e.to_string()), ToastTone::Danger, 5, false);
+                        Task::none()
+                    }
+                }
+            }
+
+            Message::ExportAttachment(att_id, filename) => {
+                let Some(item_id) = self.selected_item_id.clone() else {
+                    return Task::none();
+                };
+                let vault = Arc::clone(&self.vault);
+                Task::perform(
+                    async move {
+                        let Some(handle) = rfd::AsyncFileDialog::new()
+                            .set_title("Export Encrypted Attachment")
+                            .set_file_name(&filename)
+                            .save_file()
+                            .await
+                        else {
+                            return Ok(String::new());
+                        };
+                        let dest = handle.path().to_path_buf();
+                        vault
+                            .export_attachment_to_path(&item_id, &att_id, &dest)
+                            .map(|()| dest.to_string_lossy().into_owned())
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::AttachmentExportDone,
+                )
+            }
+
+            Message::AttachmentExportDone(res) => {
+                match res {
+                    Ok(path) if !path.is_empty() => {
+                        self.set_toast("Attachment exported", Some(path), ToastTone::Ok, 4, false);
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        self.set_toast("Export failed", Some(e), ToastTone::Danger, 5, false);
+                    }
+                }
+                Task::none()
+            }
+
+            Message::DeleteAttachment(item_id, att_id) => {
+                match self.vault.delete_attachment(&item_id, &att_id) {
+                    Ok(snap) => {
+                        self.apply_snapshot(snap);
+                        self.set_toast("Attachment removed", None, ToastTone::Accent, 4, false);
+                        self.schedule_debounced_sync()
+                    }
+                    Err(e) => {
+                        self.set_toast("Error", Some(e.to_string()), ToastTone::Danger, 4, false);
+                        Task::none()
+                    }
+                }
+            }
+
+            // ===================== AUTHENTICATOR & QR =====================
+            Message::ToggleOtpUriInput => {
+                self.show_otp_uri_input = !self.show_otp_uri_input;
+                self.otp_uri_input.clear();
+                Task::none()
+            }
+
+            Message::OtpUriInputChanged(v) => {
+                self.otp_uri_input = v;
+                Task::none()
+            }
+
+            Message::ImportOtpUriSubmit => {
+                let raw = self.otp_uri_input.trim().to_string();
+                match parse_any_otp_payload(&raw) {
+                    Ok(accounts) => {
+                        let vid = self.default_sub_vault_id();
+                        match self.vault.import_otp_accounts(&vid, accounts) {
+                            Ok((count, snap)) => {
+                                self.show_otp_uri_input = false;
+                                self.otp_uri_input.clear();
+                                self.apply_snapshot(snap);
+                                self.set_toast(
+                                    format!("Imported {count} 2FA account(s)"),
+                                    None,
+                                    ToastTone::Ok,
+                                    4,
+                                    false,
+                                );
+                                self.schedule_debounced_sync()
+                            }
+                            Err(e) => {
+                                self.set_toast("Import failed", Some(e.to_string()), ToastTone::Danger, 5, false);
+                                Task::none()
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        self.set_toast("Invalid OTP URI", Some(e.to_string()), ToastTone::Danger, 5, false);
+                        Task::none()
+                    }
+                }
+            }
+
+            Message::CaptureScreenQr => Task::perform(
+                async {
+                    tokio::task::spawn_blocking(|| {
+                        let payloads = capture_screen_qr()?;
+                        let parsed = extract_otps_from_qr_payloads(payloads)?;
+                        Ok::<Vec<OtpConfig>, wss_vault_core::error::VaultError>(parsed.accounts)
+                    })
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r.map_err(|e| e.to_string()))
+                },
+                Message::QrCaptured,
+            ),
+
+            Message::PickQrImageFile => Task::perform(
+                async {
+                    let Some(handle) = rfd::AsyncFileDialog::new()
+                        .set_title("Select QR Code Image")
+                        .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
+                        .pick_file()
+                        .await
+                    else {
+                        return Ok(Vec::new());
+                    };
+                    let path = handle.path().to_path_buf();
+                    tokio::task::spawn_blocking(move || {
+                        let payloads = decode_qr_file(&path)?;
+                        let parsed = extract_otps_from_qr_payloads(payloads)?;
+                        Ok::<Vec<OtpConfig>, wss_vault_core::error::VaultError>(parsed.accounts)
+                    })
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r.map_err(|e| e.to_string()))
+                },
+                Message::QrCaptured,
+            ),
+
+            Message::QrCaptured(res) => match res {
+                Ok(accounts) if accounts.is_empty() => Task::none(),
+                Ok(accounts) => {
+                    let vid = self.default_sub_vault_id();
+                    match self.vault.import_otp_accounts(&vid, accounts) {
+                        Ok((count, snap)) => {
+                            self.apply_snapshot(snap);
+                            self.set_toast(
+                                format!("Scanned {count} 2FA account(s)"),
+                                None,
+                                ToastTone::Ok,
+                                4,
+                                false,
+                            );
+                            self.schedule_debounced_sync()
+                        }
+                        Err(e) => {
+                            self.set_toast("Import failed", Some(e.to_string()), ToastTone::Danger, 5, false);
+                            Task::none()
+                        }
+                    }
+                }
+                Err(err) => {
+                    self.set_toast("QR scan", Some(err), ToastTone::Warn, 5, false);
+                    Task::none()
+                }
+            },
+
+            Message::IncrementHotp(item_id) => match self.vault.increment_hotp_counter(&item_id) {
+                Ok(snap) => {
+                    self.apply_snapshot(snap);
+                    self.schedule_debounced_sync()
+                }
+                Err(e) => {
+                    self.set_toast("HOTP error", Some(e.to_string()), ToastTone::Danger, 4, false);
+                    Task::none()
+                }
+            },
+
+            // ===================== ITEM EDITOR MODAL =====================
+            Message::CloseModal => {
+                self.active_modal = None;
+                self.editor_form = None;
+                self.cloud_sync_form = None;
+                self.import_modal.clear_secrets();
+                self.palette_query.clear();
+                Task::none()
+            }
+
+            Message::EditorTypeChanged(t) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.item_type = t;
+                    f.error = None;
+                }
+                Task::none()
+            }
+            Message::EditorVaultChanged(vid) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.vault_id = vid;
+                }
+                Task::none()
+            }
+            Message::EditorTitleChanged(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.title = v;
+                    f.error = None;
+                }
+                Task::none()
+            }
+            Message::EditorFavoriteToggled(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.favorite = v;
+                }
+                Task::none()
+            }
+            Message::EditorTagsChanged(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.tags_csv = v;
+                }
+                Task::none()
+            }
+            Message::EditorNotesChanged(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.notes = v;
+                }
+                Task::none()
+            }
+            Message::EditorUrlsChanged(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.urls_csv = v;
+                }
+                Task::none()
+            }
+            Message::EditorUsernameChanged(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.username = v;
+                }
+                Task::none()
+            }
+            Message::EditorEmailChanged(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.email = v;
+                }
+                Task::none()
+            }
+            Message::EditorPasswordChanged(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.password = v;
+                }
+                Task::none()
+            }
+            Message::EditorToggleShowPassword => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.show_password = !f.show_password;
+                }
+                Task::none()
+            }
+            Message::EditorLoginTotpChanged(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.login_totp_secret = v;
+                }
+                Task::none()
+            }
+            Message::EditorToggleGenerator => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.show_generator = !f.show_generator;
+                    if f.show_generator && f.gen_preview.is_empty() {
+                        regenerate_editor_secret(f);
+                    }
+                }
+                Task::none()
+            }
+            Message::EditorGenModeToggled(passphrase_mode) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.gen_passphrase_mode = passphrase_mode;
+                    regenerate_editor_secret(f);
+                }
+                Task::none()
+            }
+            Message::EditorGenLengthChanged(len) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.gen_length = len.clamp(12, 64);
+                    regenerate_editor_secret(f);
+                }
+                Task::none()
+            }
+            Message::EditorGenWordsChanged(w) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.gen_words = w.clamp(4, 8);
+                    regenerate_editor_secret(f);
+                }
+                Task::none()
+            }
+            Message::EditorGenUpperToggled(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.gen_uppercase = v;
+                    regenerate_editor_secret(f);
+                }
+                Task::none()
+            }
+            Message::EditorGenDigitsToggled(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.gen_digits = v;
+                    regenerate_editor_secret(f);
+                }
+                Task::none()
+            }
+            Message::EditorGenSymbolsToggled(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.gen_symbols = v;
+                    regenerate_editor_secret(f);
+                }
+                Task::none()
+            }
+            Message::EditorGenAmbiguousToggled(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.gen_avoid_ambiguous = v;
+                    regenerate_editor_secret(f);
+                }
+                Task::none()
+            }
+            Message::EditorRegenerateSecret => {
+                if let Some(ref mut f) = self.editor_form {
+                    regenerate_editor_secret(f);
+                }
+                Task::none()
+            }
+            Message::EditorApplyGeneratedSecret => {
+                if let Some(ref mut f) = self.editor_form {
+                    if !f.gen_preview.is_empty() {
+                        if f.item_type == ItemType::BankCard {
+                            f.netbanking_password = f.gen_preview.clone();
+                        } else {
+                            f.password = f.gen_preview.clone();
+                        }
+                        f.show_generator = false;
+                    }
+                }
+                Task::none()
+            }
+            Message::EditorOtpTypeChanged(t) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.otp_type = t;
+                }
+                Task::none()
+            }
+            Message::EditorOtpIssuerChanged(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.otp_issuer = v;
+                }
+                Task::none()
+            }
+            Message::EditorOtpAccountChanged(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.otp_account = v;
+                }
+                Task::none()
+            }
+            Message::EditorOtpSecretChanged(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.otp_secret = v;
+                }
+                Task::none()
+            }
+            Message::EditorOtpAlgorithmChanged(a) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.otp_algorithm = a;
+                }
+                Task::none()
+            }
+            Message::EditorOtpDigitsChanged(d) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.otp_digits = d;
+                }
+                Task::none()
+            }
+            Message::EditorOtpPeriodChanged(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.otp_period = v;
+                }
+                Task::none()
+            }
+            Message::EditorOtpCounterChanged(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.otp_counter = v;
+                }
+                Task::none()
+            }
+            Message::EditorBankInstitutionChanged(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.institution_name = v;
+                }
+                Task::none()
+            }
+            Message::EditorBankHolderChanged(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.account_holder = v;
+                }
+                Task::none()
+            }
+            Message::EditorBankCustomerIdChanged(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.customer_id = v;
+                }
+                Task::none()
+            }
+            Message::EditorBankNetbankingPassChanged(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.netbanking_password = v;
+                }
+                Task::none()
+            }
+            Message::EditorBankAccountNoChanged(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.account_number = v;
+                }
+                Task::none()
+            }
+            Message::EditorBankRoutingChanged(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.routing_code = v;
+                }
+                Task::none()
+            }
+            Message::EditorBankCardNoChanged(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.card_number = v;
+                }
+                Task::none()
+            }
+            Message::EditorBankExpiryChanged(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.expiry = v;
+                }
+                Task::none()
+            }
+            Message::EditorBankCvvChanged(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.cvv = v;
+                }
+                Task::none()
+            }
+            Message::EditorBankAtmPinChanged(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.atm_pin = v;
+                }
+                Task::none()
+            }
+            Message::EditorBankHelplineChanged(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.helpline_phone = v;
+                }
+                Task::none()
+            }
+            Message::EditorNoteDocTypeChanged(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.document_type = v;
+                }
+                Task::none()
+            }
+            Message::EditorAddCustomField => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.custom_fields.push(CustomField {
+                        id: Uuid::new_v4().to_string(),
+                        label: String::new(),
+                        value: String::new(),
+                        sensitive: false,
+                    });
+                }
+                Task::none()
+            }
+            Message::EditorRemoveCustomField(idx) => {
+                if let Some(ref mut f) = self.editor_form {
+                    if idx < f.custom_fields.len() {
+                        f.custom_fields.remove(idx);
+                    }
+                }
+                Task::none()
+            }
+            Message::EditorCustomFieldLabelChanged(idx, v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    if let Some(cf) = f.custom_fields.get_mut(idx) {
+                        cf.label = v;
+                    }
+                }
+                Task::none()
+            }
+            Message::EditorCustomFieldValueChanged(idx, v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    if let Some(cf) = f.custom_fields.get_mut(idx) {
+                        cf.value = v;
+                    }
+                }
+                Task::none()
+            }
+            Message::EditorCustomFieldSensitiveToggled(idx, v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    if let Some(cf) = f.custom_fields.get_mut(idx) {
+                        cf.sensitive = v;
+                    }
+                }
+                Task::none()
+            }
+
+            Message::EditorSave => {
+                let Some(form) = self.editor_form.clone() else {
+                    return Task::none();
+                };
+                let mut input = match form.build_input() {
+                    Ok(i) => i,
+                    Err(e) => {
+                        if let Some(ref mut f) = self.editor_form {
+                            f.error = Some(e);
+                        }
+                        return Task::none();
+                    }
+                };
+
+                // Preserve existing backup codes when editing
+                if let Some(ref existing_id) = form.editing_item_id {
+                    if let Some(existing) =
+                        self.snapshot.items.iter().find(|i| &i.id == existing_id)
+                    {
+                        input.backup_codes = existing.backup_codes.clone();
+                    }
+                }
+
+                let result = match form.editing_item_id {
+                    Some(ref id) => self.vault.update_item(id, input),
+                    None => self.vault.create_item(input),
+                };
+
+                match result {
+                    Ok((item, snap)) => {
+                        self.selected_item_id = Some(item.id.clone());
+                        self.active_modal = None;
+                        self.editor_form = None;
+                        self.apply_snapshot(snap);
+                        self.set_toast(
+                            format!("Saved \"{}\"", item.title),
+                            None,
+                            ToastTone::Ok,
+                            4,
+                            false,
+                        );
+                        self.schedule_debounced_sync()
+                    }
+                    Err(e) => {
+                        if let Some(ref mut f) = self.editor_form {
+                            f.error = Some(e.to_string());
+                        }
+                        Task::none()
+                    }
+                }
+            }
+
+            // ===================== CLOUD SYNC MODAL =====================
+            Message::OpenCloudSyncModal => {
+                if !self.snapshot.unlocked {
+                    return Task::none();
+                }
+                self.sync_status = self.sync_engine.get_status(&self.vault);
+                self.cloud_sync_form = Some(CloudSyncForm::from_status(&self.sync_status));
+                self.active_modal = Some(ActiveModal::CloudSync);
+                Task::none()
+            }
+
+            Message::SyncCloudEnabledToggled(enabled) => {
+                if let Some(ref mut f) = self.cloud_sync_form {
+                    f.cloud_enabled = enabled;
+                    f.error = None;
+                    f.test_result = None;
+                }
+                Task::none()
+            }
+
+            Message::SyncProviderTabSelected(tab) => {
+                if let Some(ref mut f) = self.cloud_sync_form {
+                    f.provider_tab = tab;
+                    f.error = None;
+                    f.test_result = None;
+                }
+                Task::none()
+            }
+            Message::SyncFolderChipSelected(path) => {
+                if let Some(ref mut f) = self.cloud_sync_form {
+                    f.folder_path = path;
+                    f.error = None;
+                }
+                Task::none()
+            }
+            Message::SyncFolderPathChanged(v) => {
+                if let Some(ref mut f) = self.cloud_sync_form {
+                    f.folder_path = v;
+                }
+                Task::none()
+            }
+            Message::SyncPickFolder => Task::perform(
+                async {
+                    rfd::AsyncFileDialog::new()
+                        .set_title("Choose Cloud Synced Folder")
+                        .pick_folder()
+                        .await
+                        .map(|h| h.path().to_string_lossy().into_owned())
+                },
+                |opt| match opt {
+                    Some(p) => Message::SyncFolderChipSelected(p),
+                    None => Message::Noop,
+                },
+            ),
+            Message::SyncFolderFilenameChanged(v) => {
+                if let Some(ref mut f) = self.cloud_sync_form {
+                    f.folder_filename = v;
+                }
+                Task::none()
+            }
+            Message::SyncS3PresetApplied(preset) => {
+                if let Some(ref mut f) = self.cloud_sync_form {
+                    match preset {
+                        "r2" => {
+                            f.s3_endpoint =
+                                "https://<account-id>.r2.cloudflarestorage.com".to_string();
+                            f.s3_region = "auto".to_string();
+                            f.s3_force_path_style = true;
+                        }
+                        "s3" => {
+                            f.s3_endpoint = "https://s3.us-east-1.amazonaws.com".to_string();
+                            f.s3_region = "us-east-1".to_string();
+                            f.s3_force_path_style = false;
+                        }
+                        "b2" => {
+                            f.s3_endpoint = "https://s3.us-west-004.backblazeb2.com".to_string();
+                            f.s3_region = "us-west-004".to_string();
+                            f.s3_force_path_style = true;
+                        }
+                        _ => {
+                            f.s3_endpoint = "https://minio.example.com:9000".to_string();
+                            f.s3_region = "us-east-1".to_string();
+                            f.s3_force_path_style = true;
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::SyncS3EndpointChanged(v) => {
+                if let Some(ref mut f) = self.cloud_sync_form {
+                    f.s3_endpoint = v;
+                }
+                Task::none()
+            }
+            Message::SyncS3RegionChanged(v) => {
+                if let Some(ref mut f) = self.cloud_sync_form {
+                    f.s3_region = v;
+                }
+                Task::none()
+            }
+            Message::SyncS3BucketChanged(v) => {
+                if let Some(ref mut f) = self.cloud_sync_form {
+                    f.s3_bucket = v;
+                }
+                Task::none()
+            }
+            Message::SyncS3KeyChanged(v) => {
+                if let Some(ref mut f) = self.cloud_sync_form {
+                    f.s3_object_key = v;
+                }
+                Task::none()
+            }
+            Message::SyncS3AccessKeyChanged(v) => {
+                if let Some(ref mut f) = self.cloud_sync_form {
+                    f.s3_access_key_id = v;
+                }
+                Task::none()
+            }
+            Message::SyncS3SecretKeyChanged(v) => {
+                if let Some(ref mut f) = self.cloud_sync_form {
+                    f.s3_secret_access_key = v;
+                }
+                Task::none()
+            }
+            Message::SyncS3PathStyleToggled(v) => {
+                if let Some(ref mut f) = self.cloud_sync_form {
+                    f.s3_force_path_style = v;
+                }
+                Task::none()
+            }
+            Message::SyncWebDavPresetApplied(preset) => {
+                if let Some(ref mut f) = self.cloud_sync_form {
+                    f.webdav_url = match preset {
+                        "nextcloud" => "https://cloud.example.com/remote.php/dav/files/<user>/WSSVault/wss-vault.wssvault".to_string(),
+                        "hetzner" => "https://u123456.your-storagebox.de/WSSVault/wss-vault.wssvault".to_string(),
+                        _ => "https://app.koofr.net/dav/Koofr/WSSVault/wss-vault.wssvault".to_string(),
+                    };
+                }
+                Task::none()
+            }
+            Message::SyncWebDavUrlChanged(v) => {
+                if let Some(ref mut f) = self.cloud_sync_form {
+                    f.webdav_url = v;
+                }
+                Task::none()
+            }
+            Message::SyncWebDavAuthChanged(m) => {
+                if let Some(ref mut f) = self.cloud_sync_form {
+                    f.webdav_auth_mode = m;
+                }
+                Task::none()
+            }
+            Message::SyncWebDavUserChanged(v) => {
+                if let Some(ref mut f) = self.cloud_sync_form {
+                    f.webdav_username = v;
+                }
+                Task::none()
+            }
+            Message::SyncWebDavPassChanged(v) => {
+                if let Some(ref mut f) = self.cloud_sync_form {
+                    f.webdav_password = v;
+                }
+                Task::none()
+            }
+            Message::SyncUsbEnabledToggled(enabled) => {
+                if let Some(ref mut f) = self.cloud_sync_form {
+                    f.usb_enabled = enabled;
+                    f.error = None;
+                    if enabled && f.usb_folder_path.trim().is_empty() {
+                        f.detected_usb_drives = detect_usb_drives();
+                        if let Some(first) = f.detected_usb_drives.first() {
+                            f.usb_folder_path = first.folder_path.clone();
+                            f.usb_label = Some(first.label.clone());
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::SyncUsbChipSelected { folder_path, label } => {
+                if let Some(ref mut f) = self.cloud_sync_form {
+                    f.usb_folder_path = folder_path;
+                    f.usb_label = Some(label);
+                    f.usb_enabled = true;
+                    f.error = None;
+                }
+                Task::none()
+            }
+            Message::SyncUsbPathChanged(v) => {
+                if let Some(ref mut f) = self.cloud_sync_form {
+                    f.usb_folder_path = v;
+                    f.usb_label = None;
+                    f.error = None;
+                }
+                Task::none()
+            }
+            Message::SyncUsbFilenameChanged(v) => {
+                if let Some(ref mut f) = self.cloud_sync_form {
+                    f.usb_file_name = v;
+                }
+                Task::none()
+            }
+            Message::SyncPickUsbFolder => Task::perform(
+                async {
+                    rfd::AsyncFileDialog::new()
+                        .set_title("Choose USB Pendrive Mirror Folder")
+                        .pick_folder()
+                        .await
+                        .map(|h| h.path().to_string_lossy().into_owned())
+                },
+                |opt| match opt {
+                    Some(p) => Message::SyncUsbPathChanged(p),
+                    None => Message::Noop,
+                },
+            ),
+            Message::SyncRefreshUsbDrives => {
+                if let Some(ref mut f) = self.cloud_sync_form {
+                    f.detected_usb_drives = detect_usb_drives();
+                    if f.usb_folder_path.trim().is_empty() {
+                        if let Some(first) = f.detected_usb_drives.first() {
+                            f.usb_folder_path = first.folder_path.clone();
+                            f.usb_label = Some(first.label.clone());
+                        }
+                    }
+                }
+                self.sync_status = self.sync_engine.get_status(&self.vault);
+                Task::none()
+            }
+            Message::SyncAutoSaveToggled(v) => {
+                if let Some(ref mut f) = self.cloud_sync_form {
+                    f.auto_sync_on_save = v;
+                }
+                Task::none()
+            }
+            Message::SyncIntervalChanged(secs) => {
+                if let Some(ref mut f) = self.cloud_sync_form {
+                    f.auto_sync_interval_secs = secs;
+                }
+                Task::none()
+            }
+
+            Message::SyncTestConnection => {
+                let Some(ref mut f) = self.cloud_sync_form else {
+                    return Task::none();
+                };
+                if !f.cloud_enabled {
+                    f.error = Some("Enable BYOC Cloud Sync to test the cloud target.".to_string());
+                    return Task::none();
+                }
+                f.testing = true;
+                f.error = None;
+                f.test_result = None;
+                let provider = f.build_provider_config();
+                let vault = Arc::clone(&self.vault);
+                let engine = Arc::clone(&self.sync_engine);
+                Task::perform(
+                    async move {
+                        engine
+                            .test_connection(&vault, provider)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::SyncTestFinished,
+                )
+            }
+
+            Message::SyncTestFinished(res) => {
+                if let Some(ref mut f) = self.cloud_sync_form {
+                    f.testing = false;
+                    match res {
+                        Ok(r) => f.test_result = Some(r),
+                        Err(e) => f.error = Some(e),
+                    }
+                }
+                Task::none()
+            }
+
+            Message::SyncSaveAndRun => {
+                let Some(cfg) = self
+                    .cloud_sync_form
+                    .as_ref()
+                    .map(CloudSyncForm::build_sync_config)
+                else {
+                    return Task::none();
+                };
+                match self.vault.configure_sync(cfg) {
+                    Ok(snap) => {
+                        self.sync_engine.clear_error();
+                        self.apply_snapshot(snap);
+                        self.trigger_sync_task(false)
+                    }
+                    Err(e) => {
+                        if let Some(ref mut f) = self.cloud_sync_form {
+                            f.error = Some(e.to_string());
+                        }
+                        Task::none()
+                    }
+                }
+            }
+
+            Message::SyncNowClicked => {
+                if !self.snapshot.unlocked || !self.sync_status.enabled {
+                    return Task::none();
+                }
+                self.trigger_sync_task(false)
+            }
+
+            Message::SyncDisableClicked => match self.vault.disable_sync() {
+                Ok(snap) => {
+                    self.sync_engine.clear_error();
+                    self.apply_snapshot(snap);
+                    self.cloud_sync_form = Some(CloudSyncForm::from_status(&self.sync_status));
+                    self.set_toast("3-2-1 Sync disabled", None, ToastTone::Accent, 4, false);
+                    Task::none()
+                }
+                Err(e) => {
+                    if let Some(ref mut f) = self.cloud_sync_form {
+                        f.error = Some(e.to_string());
+                    }
+                    Task::none()
+                }
+            },
+
+            Message::DebouncedSyncFire(gen) => {
+                if !self.snapshot.unlocked || !self.sync_engine.is_debounce_current(gen) {
+                    return Task::none();
+                }
+                self.trigger_sync_task(true)
+            }
+
+            Message::SyncFinished(res) => {
+                match res {
+                    Ok(resp) => {
+                        self.apply_snapshot(resp.snapshot);
+                        self.sync_status = resp.status;
+                        if let Some(ref mut f) = self.cloud_sync_form {
+                            f.syncing = false;
+                            f.error = None;
+                        }
+                        let (title, detail) =
+                            if matches!(self.sync_status.usb_state, UsbMirrorState::Unplugged { .. })
+                            {
+                                if self.sync_status.cloud_enabled {
+                                    (
+                                        "Cloud synced · USB unplugged",
+                                        format!(
+                                            "{} · USB will sync when connected",
+                                            format_merge_summary(&resp.summary)
+                                        ),
+                                    )
+                                } else {
+                                    (
+                                        "Saved locally · USB unplugged",
+                                        "USB will sync automatically when connected".to_string(),
+                                    )
+                                }
+                            } else {
+                                ("3-2-1 Sync complete", format_merge_summary(&resp.summary))
+                            };
+                        self.set_toast(title, Some(detail), ToastTone::Ok, 4, false);
+                    }
+                    Err(e) => {
+                        self.sync_status = self.sync_engine.get_status(&self.vault);
+                        if let Some(ref mut f) = self.cloud_sync_form {
+                            f.syncing = false;
+                            f.error = Some(e.clone());
+                        }
+                        let tone = if self.sync_status.offline {
+                            ToastTone::Warn
+                        } else {
+                            ToastTone::Danger
+                        };
+                        self.set_toast("Sync issue", Some(e), tone, 5, false);
+                    }
+                }
+                Task::none()
+            }
+
+            // ===================== EXPORT & BACKUP =====================
+            Message::OpenExportBackupModal => {
+                if !self.snapshot.unlocked {
+                    return Task::none();
+                }
+                self.export_form = ExportBackupForm {
+                    export_wss_path: default_vault_path()
+                        .parent()
+                        .map(|p| p.join("wss-vault-backup.wssvault"))
+                        .unwrap_or_else(|| PathBuf::from("wss-vault-backup.wssvault"))
+                        .to_string_lossy()
+                        .into_owned(),
+                    export_kdbx_path: default_vault_path()
+                        .parent()
+                        .map(|p| p.join("wss-vault-export.kdbx"))
+                        .unwrap_or_else(|| PathBuf::from("wss-vault-export.kdbx"))
+                        .to_string_lossy()
+                        .into_owned(),
+                    ..ExportBackupForm::default()
+                };
+                self.active_modal = Some(ActiveModal::ExportBackup);
+                Task::none()
+            }
+
+            Message::ExportSubVaultSelected(vid) => {
+                self.export_form.selected_sub_vault_id = vid;
+                Task::none()
+            }
+            Message::ExportWssPathChanged(v) => {
+                self.export_form.export_wss_path = v;
+                Task::none()
+            }
+            Message::ExportPickWssDest => Task::perform(
+                async {
+                    rfd::AsyncFileDialog::new()
+                        .set_title("Export Portable .wssvault")
+                        .set_file_name("wss-vault-backup.wssvault")
+                        .save_file()
+                        .await
+                        .map(|h| h.path().to_string_lossy().into_owned())
+                },
+                |opt| match opt {
+                    Some(p) => Message::ExportWssPathChanged(p),
+                    None => Message::Noop,
+                },
+            ),
+            Message::ExportWssPassphraseChanged(v) => {
+                self.export_form.export_wss_passphrase = v;
+                Task::none()
+            }
+            Message::ExportWssSubmit => {
+                let dest = PathBuf::from(self.export_form.export_wss_path.trim());
+                let pass = if self.export_form.export_wss_passphrase.is_empty() {
+                    None
+                } else {
+                    Some(self.export_form.export_wss_passphrase.as_str())
+                };
+                match self.vault.export_wssvault_with_kdf(
+                    &dest,
+                    self.export_form.selected_sub_vault_id.as_deref(),
+                    pass,
+                    None,
+                ) {
+                    Ok(()) => {
+                        self.export_form.error = None;
+                        self.export_form.status_message =
+                            Some(format!("Exported portable vault to {}", dest.display()));
+                        self.set_toast("Portable backup saved", None, ToastTone::Ok, 4, false);
+                    }
+                    Err(e) => {
+                        self.export_form.error = Some(e.to_string());
+                    }
+                }
+                Task::none()
+            }
+
+            Message::ExportKdbxPathChanged(v) => {
+                self.export_form.export_kdbx_path = v;
+                Task::none()
+            }
+            Message::ExportPickKdbxDest => Task::perform(
+                async {
+                    rfd::AsyncFileDialog::new()
+                        .set_title("Export Standard KeePass .kdbx")
+                        .set_file_name("wss-vault-export.kdbx")
+                        .save_file()
+                        .await
+                        .map(|h| h.path().to_string_lossy().into_owned())
+                },
+                |opt| match opt {
+                    Some(p) => Message::ExportKdbxPathChanged(p),
+                    None => Message::Noop,
+                },
+            ),
+            Message::ExportKdbxPassphraseChanged(v) => {
+                self.export_form.export_kdbx_passphrase = v;
+                Task::none()
+            }
+            Message::ExportKdbxSubmit => {
+                let dest = PathBuf::from(self.export_form.export_kdbx_path.trim());
+                let pass = self.export_form.export_kdbx_passphrase.clone();
+                if pass.is_empty() {
+                    self.export_form.error =
+                        Some("Enter a passphrase for the KeePass .kdbx file.".to_string());
+                    return Task::none();
+                }
+                match self
+                    .vault
+                    .clone_document_for_export(self.export_form.selected_sub_vault_id.as_deref())
+                    .and_then(|doc| export_document_to_kdbx(&doc, &dest, &pass))
+                {
+                    Ok(()) => {
+                        self.export_form.error = None;
+                        self.export_form.status_message =
+                            Some(format!("Exported KeePass KDBX4 to {}", dest.display()));
+                        self.set_toast("KeePass .kdbx exported", None, ToastTone::Ok, 4, false);
+                    }
+                    Err(e) => {
+                        self.export_form.error = Some(e.to_string());
+                    }
+                }
+                Task::none()
+            }
+
+            Message::ImportWssPathChanged(v) => {
+                self.export_form.import_wss_path = v;
+                Task::none()
+            }
+            Message::ImportPickWssSource => Task::perform(
+                async {
+                    rfd::AsyncFileDialog::new()
+                        .set_title("Import & Merge .wssvault File")
+                        .add_filter("WSS Vault", &["wssvault"])
+                        .pick_file()
+                        .await
+                        .map(|h| h.path().to_string_lossy().into_owned())
+                },
+                |opt| match opt {
+                    Some(p) => Message::ImportWssPathChanged(p),
+                    None => Message::Noop,
+                },
+            ),
+            Message::ImportWssPassphraseChanged(v) => {
+                self.export_form.import_wss_passphrase = v;
+                Task::none()
+            }
+            Message::ImportWssSubmit => {
+                let src = PathBuf::from(self.export_form.import_wss_path.trim());
+                let pass = self.export_form.import_wss_passphrase.clone();
+                match self.vault.import_wssvault_merge(&src, &pass) {
+                    Ok((count, snap)) => {
+                        self.export_form.error = None;
+                        self.export_form.import_wss_passphrase.clear();
+                        self.export_form.status_message =
+                            Some(format!("Merged {count} item(s) from {}", src.display()));
+                        self.apply_snapshot(snap);
+                        self.set_toast(
+                            format!("Imported {count} item(s)"),
+                            None,
+                            ToastTone::Ok,
+                            4,
+                            false,
+                        );
+                        self.schedule_debounced_sync()
+                    }
+                    Err(e) => {
+                        self.export_form.error = Some(e.to_string());
+                        Task::none()
+                    }
+                }
+            }
+
+            // ===================== UNIVERSAL IMPORTER =====================
+            Message::OpenUniversalImportModal => {
+                if !self.snapshot.unlocked {
+                    return Task::none();
+                }
+                let default_vid = self.default_sub_vault_id();
+                self.import_modal.reset_for_open(default_vid);
+                self.active_modal = Some(ActiveModal::UniversalImport);
+                Task::none()
+            }
+
+            Message::UniversalImportInputModeChanged(mode) => {
+                self.import_modal.input_mode = mode;
+                self.import_modal.error = None;
+                self.import_modal.needs_passphrase = false;
+                Task::none()
+            }
+
+            Message::UniversalImportFilePathChanged(path) => {
+                self.import_modal.file_path = path;
+                self.import_modal.error = None;
+                self.import_modal.needs_passphrase = false;
+                Task::none()
+            }
+
+            Message::UniversalImportPickFile => Task::perform(
+                async {
+                    rfd::AsyncFileDialog::new()
+                        .set_title("Select Password Manager or 2FA Export File")
+                        .add_filter(
+                            "Supported Exports",
+                            &["csv", "json", "zip", "1pux", "kdbx", "2fas", "txt"],
+                        )
+                        .pick_file()
+                        .await
+                        .map(|h| h.path().to_string_lossy().into_owned())
+                },
+                |opt| match opt {
+                    Some(p) => Message::UniversalImportFilePathChanged(p),
+                    None => Message::Noop,
+                },
+            ),
+
+            Message::UniversalImportPasteChanged(val) => {
+                self.import_modal.paste_content = val;
+                self.import_modal.error = None;
+                Task::none()
+            }
+
+            Message::UniversalImportToggleFormatPicker => {
+                self.import_modal.show_format_picker = !self.import_modal.show_format_picker;
+                Task::none()
+            }
+
+            Message::UniversalImportFormatOverride(fmt) => {
+                self.import_modal.format_override = fmt;
+                self.import_modal.error = None;
+                Task::none()
+            }
+
+            Message::UniversalImportPassphraseChanged(pass) => {
+                self.import_modal.kdbx_passphrase = Zeroizing::new(pass);
+                self.import_modal.error = None;
+                Task::none()
+            }
+
+            Message::UniversalImportRunPreview => {
+                self.import_modal.error = None;
+                let (filename, raw_bytes): (String, Zeroizing<Vec<u8>>) =
+                    match self.import_modal.input_mode {
+                        ImportInputMode::File => {
+                            let path_str = self.import_modal.file_path.trim();
+                            if path_str.is_empty() {
+                                self.import_modal.error =
+                                    Some("Choose or enter a file path to import.".to_string());
+                                return Task::none();
+                            }
+                            let pb = PathBuf::from(path_str);
+                            match std::fs::read(&pb) {
+                                Ok(b) => {
+                                    let fname = pb
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or(path_str)
+                                        .to_string();
+                                    (fname, Zeroizing::new(b))
+                                }
+                                Err(e) => {
+                                    self.import_modal.error =
+                                        Some(format!("Could not read file: {e}"));
+                                    return Task::none();
+                                }
+                            }
+                        }
+                        ImportInputMode::Paste => {
+                            if self.import_modal.paste_content.trim().is_empty() {
+                                self.import_modal.error = Some(
+                                    "Paste CSV, JSON, or otpauth:// lines first.".to_string(),
+                                );
+                                return Task::none();
+                            }
+                            (
+                                "pasted-import.txt".to_string(),
+                                Zeroizing::new(self.import_modal.paste_content.as_bytes().to_vec()),
+                            )
+                        }
+                    };
+
+                let opts = self.import_modal.build_options();
+                match self
+                    .vault
+                    .preview_universal_import(&filename, &raw_bytes, &opts)
+                {
+                    Ok(preview) => {
+                        if preview.needs_passphrase {
+                            self.import_modal.needs_passphrase = true;
+                            self.import_modal.error = Some(
+                                "This KeePass .kdbx file is encrypted. Enter its passphrase above and click Unlock & Preview."
+                                    .to_string(),
+                            );
+                        } else if preview.total_items() == 0 {
+                            self.import_modal.error = Some(format!(
+                                "Detected {} but found 0 importable items.",
+                                preview.format.display_name()
+                            ));
+                        } else {
+                            self.import_modal.needs_passphrase = false;
+                            self.import_modal.vault_mapping_preserve = preview.has_source_vaults();
+                            self.import_modal.preview = Some(preview);
+                            self.import_modal.step = ImportStep::Preview;
+                        }
+                    }
+                    Err(e) => {
+                        self.import_modal.error = Some(e.to_string());
+                    }
+                }
+                Task::none()
+            }
+
+            Message::UniversalImportVaultMappingMode(preserve) => {
+                self.import_modal.vault_mapping_preserve = preserve;
+                Task::none()
+            }
+
+            Message::UniversalImportTargetVaultChanged(vid) => {
+                self.import_modal.target_vault_id = vid;
+                Task::none()
+            }
+
+            Message::UniversalImportDuplicatePolicy(policy) => {
+                self.import_modal.duplicate_policy = policy;
+                Task::none()
+            }
+
+            Message::UniversalImportBackToPick => {
+                if let Some(ref mut p) = self.import_modal.preview {
+                    p.zeroize();
+                }
+                self.import_modal.preview = None;
+                self.import_modal.report = None;
+                self.import_modal.error = None;
+                self.import_modal.step = ImportStep::PickSource;
+                Task::none()
+            }
+
+            Message::UniversalImportApply => {
+                let Some(preview) = self.import_modal.preview.clone() else {
+                    return Task::none();
+                };
+                let opts = self.import_modal.build_options();
+                match self.vault.apply_universal_import(&preview, &opts) {
+                    Ok((report, snap)) => {
+                        let toast_detail = format!(
+                            "{} imported, {} updated, {} skipped",
+                            report.imported_count, report.updated_count, report.skipped_duplicates
+                        );
+                        self.import_modal.clear_secrets();
+                        self.import_modal.report = Some(report);
+                        self.import_modal.step = ImportStep::Done;
+                        self.apply_snapshot(snap);
+                        self.set_toast(
+                            "Universal import complete",
+                            Some(toast_detail),
+                            ToastTone::Ok,
+                            5,
+                            false,
+                        );
+                        self.schedule_debounced_sync()
+                    }
+                    Err(e) => {
+                        self.import_modal.error = Some(e.to_string());
+                        Task::none()
+                    }
+                }
+            }
+
+            // ===================== SETTINGS =====================
+            Message::OpenSettingsModal => {
+                if !self.snapshot.unlocked {
+                    return Task::none();
+                }
+                self.settings_form = SettingsForm::default();
+                self.active_modal = Some(ActiveModal::Settings);
+                Task::none()
+            }
+
+            Message::SettingsAutoLockChanged(minutes) => {
+                let mut settings: VaultSettings = self.snapshot.settings.clone();
+                settings.auto_lock_minutes = minutes;
+                self.prefs.auto_lock_seconds = minutes.saturating_mul(60);
+                let _ = save_preferences(&self.prefs);
+                match self.vault.update_settings(settings) {
+                    Ok(snap) => {
+                        self.apply_snapshot(snap);
+                        self.schedule_debounced_sync()
+                    }
+                    Err(e) => {
+                        self.settings_form.error = Some(e.to_string());
+                        Task::none()
+                    }
+                }
+            }
+
+            Message::SettingsClipboardSecondsChanged(secs) => {
+                let mut settings: VaultSettings = self.snapshot.settings.clone();
+                settings.clipboard_clear_seconds = secs;
+                match self.vault.update_settings(settings) {
+                    Ok(snap) => {
+                        self.apply_snapshot(snap);
+                        self.schedule_debounced_sync()
+                    }
+                    Err(e) => {
+                        self.settings_form.error = Some(e.to_string());
+                        Task::none()
+                    }
+                }
+            }
+
+            Message::SettingsCurrentPassChanged(v) => {
+                self.settings_form.current_passphrase = v;
+                self.settings_form.error = None;
+                Task::none()
+            }
+            Message::SettingsNewPassChanged(v) => {
+                self.settings_form.new_passphrase = v;
+                self.settings_form.error = None;
+                Task::none()
+            }
+            Message::SettingsConfirmPassChanged(v) => {
+                self.settings_form.confirm_passphrase = v;
+                self.settings_form.error = None;
+                Task::none()
+            }
+
+            Message::SettingsChangePassSubmit => {
+                if self.settings_form.new_passphrase.len() < 8 {
+                    self.settings_form.error =
+                        Some("New passphrase must be at least 8 characters.".to_string());
+                    return Task::none();
+                }
+                if self.settings_form.new_passphrase != self.settings_form.confirm_passphrase {
+                    self.settings_form.error = Some("New passphrases do not match.".to_string());
+                    return Task::none();
+                }
+                let cur = self.settings_form.current_passphrase.clone();
+                let next = self.settings_form.new_passphrase.clone();
+                let vault = Arc::clone(&self.vault);
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            vault
+                                .change_master_passphrase(&cur, &next)
+                                .map_err(|e| e.to_string())
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    Message::SettingsPassChanged,
+                )
+            }
+
+            Message::SettingsPassChanged(res) => match res {
+                Ok(snap) => {
+                    self.settings_form = SettingsForm {
+                        status_message: Some(
+                            "Master passphrase updated & vault re-encrypted.".to_string(),
+                        ),
+                        ..SettingsForm::default()
+                    };
+                    self.apply_snapshot(snap);
+                    self.set_toast("Master passphrase updated", None, ToastTone::Ok, 4, false);
+                    self.schedule_debounced_sync()
+                }
+                Err(e) => {
+                    self.settings_form.error = Some(e);
+                    Task::none()
+                }
+            },
+
+            // ===================== COMMAND PALETTE (Ctrl+K) =====================
+            Message::ToggleCommandPalette => {
+                if !self.snapshot.unlocked {
+                    return Task::none();
+                }
+                if self.active_modal == Some(ActiveModal::CommandPalette) {
+                    self.active_modal = None;
+                    self.palette_query.clear();
+                } else {
+                    self.active_modal = Some(ActiveModal::CommandPalette);
+                    self.palette_query.clear();
+                }
+                Task::none()
+            }
+
+            Message::PaletteQueryChanged(v) => {
+                self.palette_query = v;
+                Task::none()
+            }
+
+            Message::PaletteRunAction(action) => {
+                self.active_modal = None;
+                self.palette_query.clear();
+                match action {
+                    PaletteAction::NewItem(t) => self.update(Message::OpenNewItem(t)),
+                    PaletteAction::GoToFilter(f) => self.update(Message::SelectFilter(f)),
+                    PaletteAction::SelectItem(id) => {
+                        self.filter = SidebarFilter::All;
+                        self.update(Message::SelectItem(id))
+                    }
+                    PaletteAction::OpenCloudSync => self.update(Message::OpenCloudSyncModal),
+                    PaletteAction::OpenExportBackup => self.update(Message::OpenExportBackupModal),
+                    PaletteAction::OpenUniversalImport => {
+                        self.update(Message::OpenUniversalImportModal)
+                    }
+                    PaletteAction::OpenSettings => self.update(Message::OpenSettingsModal),
+                    PaletteAction::ToggleTheme => self.update(Message::ToggleTheme),
+                    PaletteAction::LockVault => self.update(Message::LockVault),
+                    PaletteAction::SyncNow => self.update(Message::SyncNowClicked),
+                }
+            }
+
+            Message::DismissToast => {
+                self.toast = None;
+                Task::none()
+            }
+        }
+    }
+
+    pub fn view(&self) -> Element<'_, Message> {
+        let base: Element<'_, Message> = if !self.snapshot.unlocked {
+            views::lock_screen::view(self)
+        } else {
+            let sidebar = views::sidebar::view(self);
+            let main_area: Element<'_, Message> =
+                if matches!(self.filter, SidebarFilter::Authenticator) {
+                    views::authenticator::view(self)
+                } else if self.is_empty_vault_welcome() {
+                    views::item_detail::view(self)
+                } else {
+                    row![
+                        views::item_list::view(self),
+                        views::item_detail::view(self),
+                    ]
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
+                };
+
+            container(
+                row![sidebar, main_area]
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(crate::theme::canvas_container(self.theme_mode))
+            .into()
+        };
+
+        let mut layers: Vec<Element<'_, Message>> = vec![base];
+
+        if let Some(modal) = self.active_modal {
+            let modal_content: Element<'_, Message> = match modal {
+                ActiveModal::ItemEditor => views::item_editor::view(self),
+                ActiveModal::CloudSync => views::cloud_sync::view(self),
+                ActiveModal::ExportBackup => views::export_backup::view(self),
+                ActiveModal::UniversalImport => views::import_modal::view(self),
+                ActiveModal::Settings => views::settings::view(self),
+                ActiveModal::CommandPalette => views::command_palette::view(self),
+            };
+            let overlay = container(modal_content)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .padding(24)
+                .style(modal_backdrop(self.theme_mode));
+            layers.push(overlay.into());
+        }
+
+        if let Some(ref toast) = self.toast {
+            layers.push(views::toast_overlay(self.theme_mode, toast));
+        }
+
+        stack(layers)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+}
+
+fn regenerate_editor_secret(f: &mut ItemEditorForm) {
+    if f.gen_passphrase_mode {
+        let opts = PassphraseOptions {
+            word_count: f.gen_words,
+            separator: "-".to_string(),
+            capitalize: true,
+            include_number: true,
+        };
+        if let Ok(sec) = generate_passphrase(&opts) {
+            f.gen_preview = sec.value;
+        }
+    } else {
+        let opts = PasswordOptions {
+            length: f.gen_length,
+            uppercase: f.gen_uppercase,
+            lowercase: true,
+            digits: f.gen_digits,
+            symbols: f.gen_symbols,
+            avoid_ambiguous: f.gen_avoid_ambiguous,
+        };
+        if let Ok(sec) = generate_password(&opts) {
+            f.gen_preview = sec.value;
+        }
+    }
+}
+
+pub fn format_merge_summary(summary: &MergeSummary) -> String {
+    let mut parts = Vec::new();
+    if summary.added_from_remote > 0 {
+        parts.push(format!("+{} added", summary.added_from_remote));
+    }
+    if summary.updated_from_remote > 0 {
+        parts.push(format!("{} updated", summary.updated_from_remote));
+    }
+    if summary.deleted_from_remote > 0 {
+        parts.push(format!("{} deleted", summary.deleted_from_remote));
+    }
+    if summary.pushed_to_remote > 0 {
+        parts.push(format!("{} pushed", summary.pushed_to_remote));
+    }
+    if summary.conflicts_preserved > 0 {
+        parts.push(format!("{} conflict copy", summary.conflicts_preserved));
+    }
+    if parts.is_empty() {
+        "Vault is up to date".to_string()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wss_vault_core::crypto::kdf::KdfParams;
+
+    fn test_kdf() -> KdfParams {
+        KdfParams {
+            m_cost: 8 * 1024,
+            t_cost: 1,
+            p_cost: 1,
+            ..KdfParams::production()
+        }
+    }
+
+    #[test]
+    fn test_elm_state_lifecycle_unlock_create_backup_search_palette_lock_clears_secrets() {
+        let dir = std::env::temp_dir().join(format!("wss-iced-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let vault_path = dir.join("test.wssvault");
+
+        let (mut app, _cmd) = WssVaultApp::new();
+        assert!(!app.snapshot.unlocked);
+        assert!(!app.needs_one_second_tick());
+
+        // 1. Create & unlock vault using fast test KDF
+        let snap = app
+            .vault
+            .create_vault_file_with_kdf(&vault_path, "CorrectHorseBattery99!", test_kdf())
+            .unwrap();
+        let _ = app.update(Message::VaultOpened(Ok(snap)));
+        assert!(app.snapshot.unlocked);
+        assert_eq!(app.snapshot.vaults.len(), 4);
+        assert!(!app.needs_one_second_tick() || app.toast.is_some());
+
+        // Dismiss unlock toast and verify 0% idle 1s tick when no OTP item is selected
+        let _ = app.update(Message::DismissToast);
+        assert!(!app.needs_one_second_tick());
+
+        // 2. Open New Item modal -> create Login with password + TOTP
+        let _ = app.update(Message::OpenNewItem(ItemType::Login));
+        assert_eq!(app.active_modal, Some(ActiveModal::ItemEditor));
+        let _ = app.update(Message::EditorTitleChanged("GitHub Prod".to_string()));
+        let _ = app.update(Message::EditorUsernameChanged("alex".to_string()));
+        let _ = app.update(Message::EditorPasswordChanged("SuperSecret!234".to_string()));
+        let _ = app.update(Message::EditorLoginTotpChanged(
+            "JBSWY3DPEHPK3PXP".to_string(),
+        ));
+        let _ = app.update(Message::EditorSave);
+
+        assert_eq!(app.active_modal, None);
+        assert_eq!(app.snapshot.items.len(), 1);
+        let item_id = app.selected_item_id.clone().expect("item selected");
+        assert!(app.selected_item_has_otp());
+        assert!(app.needs_one_second_tick());
+
+        // 3. Import backup codes & toggle used
+        let _ = app.update(Message::ToggleBackupImport);
+        let _ = app.update(Message::BackupImportTextChanged(
+            "ABCD-1234\nEFGH-5678".to_string(),
+        ));
+        let _ = app.update(Message::SubmitBackupImport);
+        let code_id = app.selected_item().unwrap().backup_codes[0].id.clone();
+        assert!(!app.selected_item().unwrap().backup_codes[0].used);
+
+        let _ = app.update(Message::ToggleBackupCodeUsed(item_id.clone(), code_id));
+        assert!(app.selected_item().unwrap().backup_codes[0].used);
+
+        // 4. Filter & search
+        let _ = app.update(Message::SearchChanged("github".to_string()));
+        assert_eq!(app.filtered_items().len(), 1);
+        let _ = app.update(Message::SearchChanged("nonexistent".to_string()));
+        assert_eq!(app.filtered_items().len(), 0);
+        let _ = app.update(Message::SearchChanged(String::new()));
+        assert_eq!(app.filtered_items().len(), 1);
+
+        // 5. Command palette (Ctrl+K) open -> run action -> close
+        let _ = app.update(Message::ToggleCommandPalette);
+        assert_eq!(app.active_modal, Some(ActiveModal::CommandPalette));
+        let _ = app.update(Message::PaletteQueryChanged("auth".to_string()));
+        let _ = app.update(Message::PaletteRunAction(PaletteAction::GoToFilter(
+            SidebarFilter::Authenticator,
+        )));
+        assert_eq!(app.active_modal, None);
+        assert_eq!(app.filter, SidebarFilter::Authenticator);
+        assert!(!app.live_otps.is_empty());
+
+        // 6. Reveal secret field, then Lock Vault -> verify ALL sensitive UI state is cleared!
+        let _ = app.update(Message::ToggleRevealField("password".to_string()));
+        assert!(app.revealed_fields.contains("password"));
+
+        let _ = app.update(Message::LockVault);
+        assert!(!app.snapshot.unlocked);
+        assert!(app.snapshot.items.is_empty());
+        assert!(app.live_otps.is_empty());
+        assert!(app.revealed_fields.is_empty());
+        assert!(app.selected_item_id.is_none());
+        assert!(app.editor_form.is_none());
+        assert!(app.cloud_sync_form.is_none());
+        assert!(app.lock_form.passphrase.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_universal_import_modal_lifecycle_open_preview_apply_and_clean_close() {
+        let dir = std::env::temp_dir().join(format!("wss-iced-import-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let vault_path = dir.join("import-ui.wssvault");
+        let csv_path = dir.join("proton-export.csv");
+        std::fs::write(
+            &csv_path,
+            "name,url,email,username,password,note,totp,vault\n\
+GitHub,https://github.com,alex@wss.io,alex,GhPass!99,Main repo,JBSWY3DPEHPK3PXP,Engineering\n\
+Stripe,https://dashboard.stripe.com,billing@wss.io,,StripePass!2,Payments,,Banking\n",
+        )
+        .unwrap();
+
+        let (mut app, _cmd) = WssVaultApp::new();
+        let snap = app
+            .vault
+            .create_vault_file_with_kdf(&vault_path, "CorrectHorseBattery99!", test_kdf())
+            .unwrap();
+        let _ = app.update(Message::VaultOpened(Ok(snap)));
+        assert!(app.snapshot.unlocked);
+        assert_eq!(app.snapshot.items.len(), 0);
+
+        // 1. Open Universal Import via Command Palette action
+        let _ = app.update(Message::PaletteRunAction(PaletteAction::OpenUniversalImport));
+        assert_eq!(app.active_modal, Some(ActiveModal::UniversalImport));
+        assert_eq!(app.import_modal.step, ImportStep::PickSource);
+
+        // 2. Pick file & run dry-run preview
+        let _ = app.update(Message::UniversalImportFilePathChanged(
+            csv_path.to_string_lossy().into_owned(),
+        ));
+        let _ = app.update(Message::UniversalImportRunPreview);
+        assert_eq!(app.import_modal.step, ImportStep::Preview);
+        let preview = app.import_modal.preview.as_ref().expect("preview loaded");
+        assert_eq!(preview.format, ImportFormat::ProtonPassCsv);
+        assert_eq!(preview.login_count, 2);
+        assert_eq!(preview.source_vaults.len(), 2);
+        assert!(app.import_modal.vault_mapping_preserve);
+
+        // 3. Apply import -> transitions to Done, updates vault, zeroizes staged preview
+        let _ = app.update(Message::UniversalImportApply);
+        assert_eq!(app.import_modal.step, ImportStep::Done);
+        assert!(app.import_modal.preview.is_none());
+        let rep = app.import_modal.report.as_ref().expect("report stored");
+        assert_eq!(rep.imported_count, 2);
+        assert_eq!(rep.vaults_created, 1); // Engineering created, Banking reused
+        assert_eq!(app.snapshot.items.len(), 2);
+        assert!(app.snapshot.vaults.iter().any(|v| v.name == "Engineering"));
+
+        // 4. Clean close resets modal & clears secrets
+        let _ = app.update(Message::CloseModal);
+        assert_eq!(app.active_modal, None);
+        assert!(app.import_modal.preview.is_none());
+        assert!(app.import_modal.kdbx_passphrase.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_cloud_sync_modal_321_form_state_both_targets_and_usb_only() {
+        let dir = std::env::temp_dir().join(format!("wss-iced-321-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let vault_path = dir.join("local.wssvault");
+        let cloud_dir = dir.join("cloud");
+        let usb_dir = dir.join("usb");
+        std::fs::create_dir_all(&cloud_dir).unwrap();
+        std::fs::create_dir_all(&usb_dir).unwrap();
+
+        let (mut app, _cmd) = WssVaultApp::new();
+        let snap = app
+            .vault
+            .create_vault_file_with_kdf(&vault_path, "CorrectHorseBattery99!", test_kdf())
+            .unwrap();
+        let _ = app.update(Message::VaultOpened(Ok(snap)));
+
+        let _ = app.update(Message::OpenCloudSyncModal);
+        assert_eq!(app.active_modal, Some(ActiveModal::CloudSync));
+
+        // Configure BOTH Cloud Folder + USB Mirror
+        let _ = app.update(Message::SyncCloudEnabledToggled(true));
+        let _ = app.update(Message::SyncProviderTabSelected(SyncProviderTab::Folder));
+        let _ = app.update(Message::SyncFolderPathChanged(
+            cloud_dir.to_string_lossy().into_owned(),
+        ));
+        let _ = app.update(Message::SyncUsbEnabledToggled(true));
+        let _ = app.update(Message::SyncUsbChipSelected {
+            folder_path: usb_dir.to_string_lossy().into_owned(),
+            label: "USB Vault (VAULT)".to_string(),
+        });
+
+        let cfg = app.cloud_sync_form.as_ref().unwrap().build_sync_config();
+        assert!(cfg.cloud_enabled);
+        assert!(cfg.active_cloud_provider().is_some());
+        assert!(cfg.active_usb_mirror().is_some());
+        assert!(cfg.validate().is_ok());
+
+        // Toggle Cloud OFF -> USB-Mirror-Only config still validates cleanly
+        let _ = app.update(Message::SyncCloudEnabledToggled(false));
+        let usb_only = app.cloud_sync_form.as_ref().unwrap().build_sync_config();
+        assert!(!usb_only.cloud_enabled);
+        assert!(usb_only.active_cloud_provider().is_none());
+        assert!(usb_only.active_usb_mirror().is_some());
+        assert!(usb_only.validate().is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_onboarding_first_run_starts_in_create_mode_with_path_collapsed() {
+        let dir = std::env::temp_dir().join(format!("wss-onboard-first-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let default_path = dir.join("wss-vault.wssvault");
+        assert!(!default_path.exists());
+
+        let form = LockFormState::initial_with(
+            &AppPreferences::default(),
+            None,
+            default_path.clone(),
+            Vec::new(),
+        );
+        assert_eq!(form.tab, LockTab::Create);
+        assert_eq!(form.return_tab, LockTab::Create);
+        assert!(!form.show_advanced_path);
+        assert_eq!(form.vault_path, default_path.to_string_lossy());
+
+        let (mut app, _cmd) = WssVaultApp::new();
+        app.lock_form = form;
+
+        // Clicking "Change" expands the path picker; clicking again collapses it.
+        let _ = app.update(Message::LockToggleAdvancedPath);
+        assert!(app.lock_form.show_advanced_path);
+        let _ = app.update(Message::LockToggleAdvancedPath);
+        assert!(!app.lock_form.show_advanced_path);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_onboarding_returning_user_starts_in_unlock_mode_with_path_collapsed() {
+        let dir = std::env::temp_dir().join(format!("wss-onboard-return-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let existing_path = dir.join("wss-vault.wssvault");
+        std::fs::write(&existing_path, b"placeholder").unwrap();
+
+        // Case A: Existing vault at default path (empty prefs)
+        let form_default = LockFormState::initial_with(
+            &AppPreferences::default(),
+            None,
+            existing_path.clone(),
+            Vec::new(),
+        );
+        assert_eq!(form_default.tab, LockTab::Unlock);
+        assert!(!form_default.show_advanced_path);
+
+        // Case B: Existing vault saved in prefs.last_vault_path
+        let prefs = AppPreferences {
+            last_vault_path: Some(existing_path.to_string_lossy().into_owned()),
+            ..AppPreferences::default()
+        };
+        let form_prefs = LockFormState::initial_with(
+            &prefs,
+            None,
+            dir.join("other-missing.wssvault"),
+            Vec::new(),
+        );
+        assert_eq!(form_prefs.tab, LockTab::Unlock);
+        assert!(!form_prefs.show_advanced_path);
+        assert_eq!(form_prefs.vault_path, existing_path.to_string_lossy());
+
+        // Clicking "Switch" expands the path picker.
+        let (mut app, _cmd) = WssVaultApp::new();
+        app.lock_form = form_prefs;
+        let _ = app.update(Message::LockToggleAdvancedPath);
+        assert!(app.lock_form.show_advanced_path);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_onboarding_restore_from_cloud_and_clean_back_navigation() {
+        let dir = std::env::temp_dir().join(format!("wss-onboard-restore-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let missing_path = dir.join("wss-vault.wssvault");
+
+        // Start in first-run Create mode -> click Restore from cloud -> toggle advanced path -> click Back
+        let (mut app, _cmd) = WssVaultApp::new();
+        app.lock_form = LockFormState::initial_with(
+            &AppPreferences::default(),
+            None,
+            missing_path.clone(),
+            Vec::new(),
+        );
+        assert_eq!(app.lock_form.tab, LockTab::Create);
+
+        let _ = app.update(Message::LockTabSelected(LockTab::RestoreCloud));
+        assert_eq!(app.lock_form.tab, LockTab::RestoreCloud);
+        assert!(!app.lock_form.show_advanced_path);
+
+        let _ = app.update(Message::LockToggleAdvancedPath);
+        assert!(app.lock_form.show_advanced_path);
+
+        let _ = app.update(Message::LockBackFromRestore);
+        assert_eq!(app.lock_form.tab, LockTab::Create);
+        assert!(!app.lock_form.show_advanced_path);
+
+        // Switch to Unlock mode -> Restore from cloud -> Back returns to Unlock
+        let _ = app.update(Message::LockTabSelected(LockTab::Unlock));
+        assert_eq!(app.lock_form.tab, LockTab::Unlock);
+        let _ = app.update(Message::LockTabSelected(LockTab::RestoreCloud));
+        assert_eq!(app.lock_form.tab, LockTab::RestoreCloud);
+        let _ = app.update(Message::LockBackFromRestore);
+        assert_eq!(app.lock_form.tab, LockTab::Unlock);
+        assert!(!app.lock_form.show_advanced_path);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_onboarding_empty_vault_shows_quick_start_and_disappears_after_adding_item() {
+        let dir = std::env::temp_dir().join(format!("wss-onboard-qs-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let vault_path = dir.join("fresh.wssvault");
+
+        let (mut app, _cmd) = WssVaultApp::new();
+        let snap = app
+            .vault
+            .create_vault_file_with_kdf(&vault_path, "CorrectHorseBattery99!", test_kdf())
+            .unwrap();
+        let _ = app.update(Message::VaultOpened(Ok(snap)));
+
+        // Newly created empty vault displays Quick Start welcome actions
+        assert!(app.snapshot.unlocked);
+        assert!(app.snapshot.items.is_empty());
+        assert!(app.should_show_quick_start());
+
+        // Action 1: Import existing passwords -> Universal Importer modal
+        let _ = app.update(Message::OpenUniversalImportModal);
+        assert_eq!(app.active_modal, Some(ActiveModal::UniversalImport));
+        assert!(!app.should_show_quick_start());
+        let _ = app.update(Message::CloseModal);
+        assert!(app.should_show_quick_start());
+
+        // Action 3: Set up 3-2-1 backup -> Cloud Sync modal
+        let _ = app.update(Message::OpenCloudSyncModal);
+        assert_eq!(app.active_modal, Some(ActiveModal::CloudSync));
+        let _ = app.update(Message::CloseModal);
+        assert!(app.should_show_quick_start());
+
+        // Action 2: Add your first item -> saves 1 item -> Quick Start disappears seamlessly
+        let _ = app.update(Message::OpenNewItem(ItemType::Login));
+        assert_eq!(app.active_modal, Some(ActiveModal::ItemEditor));
+        let _ = app.update(Message::EditorTitleChanged("Proton Mail".to_string()));
+        let _ = app.update(Message::EditorUsernameChanged("alex@example.com".to_string()));
+        let _ = app.update(Message::EditorPasswordChanged("StrongPass!99".to_string()));
+        let _ = app.update(Message::EditorSave);
+
+        assert_eq!(app.snapshot.items.len(), 1);
+        assert!(!app.should_show_quick_start());
+        assert!(app.selected_item().is_some());
+        assert_eq!(app.selected_item().unwrap().title, "Proton Mail");
+
+        // Locking returns cleanly to Unlock mode with path picker collapsed
+        let _ = app.update(Message::LockVault);
+        assert!(!app.snapshot.unlocked);
+        assert_eq!(app.lock_form.tab, LockTab::Unlock);
+        assert!(!app.lock_form.show_advanced_path);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
