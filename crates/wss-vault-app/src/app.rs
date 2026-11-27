@@ -4083,4 +4083,193 @@ Stripe,https://dashboard.stripe.com,billing@wss.io,,StripePass!2,Payments,,Banki
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// Regression test for the blank-screen layout collapse bug where
+    /// `column![card, footer_links].width(Length::Shrink)` collapsed `card`
+    /// (`width: Length::Fill`) to 0px width in Iced 0.13's flex layout.
+    /// Verifies real layout + tiny-skia draw primitives across all primary screens.
+    #[test]
+    fn test_views_render_non_collapsed_cards_cta_text_and_svg() {
+        use iced::advanced::layout::Limits;
+        use iced::advanced::renderer as adv_renderer;
+        use iced::advanced::widget::Tree;
+        use iced::{Background, Color, Pixels, Rectangle, Size, mouse};
+
+        let viewport_size = Size::new(1220.0, 780.0);
+        let viewport = Rectangle::with_size(viewport_size);
+
+        let color_close = |a: Color, b: Color| -> bool {
+            (a.r - b.r).abs() < 0.02 && (a.g - b.g).abs() < 0.02 && (a.b - b.b).abs() < 0.02
+        };
+
+        struct RenderStats {
+            surface_quads_wide: usize,
+            cta_quads: Vec<Rectangle>,
+            text_count: usize,
+            image_count: usize,
+        }
+
+        let inspect_view = |app: &WssVaultApp| -> RenderStats {
+            let mut renderer = iced::Renderer::new(crate::theme::FONT_SANS, Pixels(16.0));
+            let element = app.view();
+            let mut tree = Tree::new(element.as_widget());
+            let node = element.as_widget().layout(
+                &mut tree,
+                &renderer,
+                &Limits::new(Size::ZERO, viewport_size),
+            );
+            let layout = iced::advanced::Layout::new(&node);
+            let theme = app.theme();
+            let p = app.theme_mode.palette();
+            element.as_widget().draw(
+                &tree,
+                &mut renderer,
+                &theme,
+                &adv_renderer::Style {
+                    text_color: p.ink_primary(),
+                },
+                layout,
+                mouse::Cursor::Unavailable,
+                &viewport,
+            );
+
+            let surface_col = p.surface();
+            let cta_col = p.accent_cta();
+            let mut stats = RenderStats {
+                surface_quads_wide: 0,
+                cta_quads: Vec::new(),
+                text_count: 0,
+                image_count: 0,
+            };
+
+            for layer in renderer.layers() {
+                stats.text_count += layer.text.len();
+                stats.image_count += layer.images.len();
+                for (quad, bg) in &layer.quads {
+                    if let Background::Color(c) = *bg {
+                        if color_close(c, surface_col)
+                            && quad.bounds.width >= 200.0
+                            && quad.bounds.height >= 120.0
+                        {
+                            stats.surface_quads_wide += 1;
+                        }
+                        if color_close(c, cta_col)
+                            && quad.bounds.width >= 40.0
+                            && quad.bounds.height >= 24.0
+                        {
+                            stats.cta_quads.push(quad.bounds);
+                        }
+                    }
+                }
+            }
+            stats
+        };
+
+        let dir = std::env::temp_dir().join(format!("wss-render-reg-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let vault_path = dir.join("render-test.wssvault");
+
+        let (mut app, _cmd) = WssVaultApp::new();
+        app.lock_form = LockFormState::initial_with(
+            &AppPreferences::default(),
+            None,
+            vault_path.clone(),
+            Vec::new(),
+        );
+
+        // 1. First-run LockTab::Create (Dark & Light)
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            app.theme_mode = mode;
+            app.lock_form.tab = LockTab::Create;
+            let s = inspect_view(&app);
+            assert!(
+                s.surface_quads_wide >= 1,
+                "LockTab::Create ({mode:?}) card surface collapsed!"
+            );
+            assert!(
+                s.cta_quads.iter().any(|r| r.width >= 300.0 && r.height >= 36.0),
+                "LockTab::Create ({mode:?}) Signal Yellow CTA collapsed: {:?}",
+                s.cta_quads
+            );
+            assert!(s.text_count >= 5, "LockTab::Create ({mode:?}) missing text");
+            assert!(s.image_count >= 1, "LockTab::Create ({mode:?}) missing M2 SVG");
+        }
+
+        // 2. Returning-user LockTab::Unlock (Dark & Light)
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            app.theme_mode = mode;
+            app.lock_form.tab = LockTab::Unlock;
+            let s = inspect_view(&app);
+            assert!(
+                s.surface_quads_wide >= 1,
+                "LockTab::Unlock ({mode:?}) card surface collapsed!"
+            );
+            assert!(
+                s.cta_quads.iter().any(|r| r.width >= 300.0 && r.height >= 36.0),
+                "LockTab::Unlock ({mode:?}) Signal Yellow CTA collapsed: {:?}",
+                s.cta_quads
+            );
+            assert!(s.text_count >= 5, "LockTab::Unlock ({mode:?}) missing text");
+            assert!(s.image_count >= 1, "LockTab::Unlock ({mode:?}) missing M2 SVG");
+        }
+
+        // 3. LockTab::RestoreCloud
+        app.theme_mode = ThemeMode::Dark;
+        app.lock_form.tab = LockTab::RestoreCloud;
+        let restore_stats = inspect_view(&app);
+        assert!(
+            restore_stats.surface_quads_wide >= 1,
+            "LockTab::RestoreCloud card collapsed!"
+        );
+        assert!(
+            restore_stats
+                .cta_quads
+                .iter()
+                .any(|r| r.width >= 300.0 && r.height >= 36.0),
+            "LockTab::RestoreCloud CTA collapsed: {:?}",
+            restore_stats.cta_quads
+        );
+
+        // 4. Unlocked empty vault -> Quick Start view
+        let snap = app
+            .vault
+            .create_vault_file_with_kdf(&vault_path, "CorrectHorseBattery99!", test_kdf())
+            .unwrap();
+        let _ = app.update(Message::VaultOpened(Ok(snap)));
+        let _ = app.update(Message::DismissToast);
+        assert!(app.is_empty_vault_welcome());
+
+        let qs_stats = inspect_view(&app);
+        assert!(
+            qs_stats.surface_quads_wide >= 1,
+            "Quick Start view collapsed!"
+        );
+        assert!(
+            !qs_stats.cta_quads.is_empty(),
+            "Quick Start view missing Signal Yellow Import CTA!"
+        );
+        assert!(qs_stats.text_count >= 10, "Quick Start view missing text");
+        assert!(qs_stats.image_count >= 2, "Quick Start view missing M2 SVG marks");
+
+        // 5. Populated unlocked vault (Sidebar + Item List + Item Detail)
+        let _ = app.update(Message::OpenNewItem(ItemType::Login));
+        let _ = app.update(Message::EditorTitleChanged("GitHub".to_string()));
+        let _ = app.update(Message::EditorUsernameChanged("jagrit".to_string()));
+        let _ = app.update(Message::EditorPasswordChanged("VeryStrongPass!99".to_string()));
+        let _ = app.update(Message::EditorSave);
+        assert!(!app.is_empty_vault_welcome());
+
+        let pop_stats = inspect_view(&app);
+        assert!(
+            pop_stats.surface_quads_wide >= 2,
+            "Populated workspace panes collapsed!"
+        );
+        assert!(
+            !pop_stats.cta_quads.is_empty(),
+            "Populated workspace missing Signal Yellow CTA!"
+        );
+        assert!(pop_stats.text_count >= 12, "Populated workspace missing text");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

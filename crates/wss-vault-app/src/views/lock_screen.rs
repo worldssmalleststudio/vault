@@ -216,7 +216,8 @@ fn view_create(app: &WssVaultApp) -> Element<'_, Message> {
     column![card, footer_links]
         .spacing(16)
         .align_x(Alignment::Center)
-        .width(Length::Shrink)
+        .max_width(410)
+        .width(Length::Fill)
         .into()
 }
 
@@ -353,7 +354,8 @@ fn view_unlock(app: &WssVaultApp) -> Element<'_, Message> {
     column![card, footer_links]
         .spacing(16)
         .align_x(Alignment::Center)
-        .width(Length::Shrink)
+        .max_width(410)
+        .width(Length::Fill)
         .into()
 }
 

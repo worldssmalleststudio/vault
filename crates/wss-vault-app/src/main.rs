@@ -23,6 +23,11 @@ fn main() -> iced::Result {
             size: Size::new(1220.0, 780.0),
             min_size: Some(Size::new(940.0, 620.0)),
             icon: load_window_icon(),
+            #[cfg(target_os = "linux")]
+            platform_specific: window::settings::PlatformSpecific {
+                application_id: "wss-vault".to_string(),
+                ..window::settings::PlatformSpecific::default()
+            },
             ..window::Settings::default()
         })
         .run_with(WssVaultApp::new)
