@@ -536,6 +536,9 @@ pub fn modal_backdrop(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
+/// Compact 1-line pill chip / status tag / circular icon badge ONLY (`999px` pill radius).
+/// NEVER use on full-width or multi-line banners/alerts — use `success_banner_container`,
+/// `warning_banner_container`, or `error_banner_container` (`12px` card radius) instead.
 pub fn badge_container(
     bg: Color,
     fg: Color,
@@ -548,6 +551,51 @@ pub fn badge_container(
             color: border_col,
             width: 1.0,
             radius: Radius::from(999.0),
+        },
+        shadow: Shadow::default(),
+    }
+}
+
+/// Crisp Direction 1 card radius for full-width and multi-line banners/alerts.
+pub const BANNER_CARD_RADIUS: f32 = 12.0;
+
+pub fn success_banner_container(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    let p = mode.palette();
+    move |_| container::Style {
+        text_color: Some(p.ink_primary()),
+        background: Some(Background::Color(p.surface())),
+        border: Border {
+            color: with_alpha(p.status_ok(), 0.35),
+            width: 1.0,
+            radius: Radius::from(BANNER_CARD_RADIUS),
+        },
+        shadow: Shadow::default(),
+    }
+}
+
+pub fn warning_banner_container(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    let p = mode.palette();
+    move |_| container::Style {
+        text_color: Some(p.ink_primary()),
+        background: Some(Background::Color(p.surface())),
+        border: Border {
+            color: with_alpha(p.status_warn(), 0.35),
+            width: 1.0,
+            radius: Radius::from(BANNER_CARD_RADIUS),
+        },
+        shadow: Shadow::default(),
+    }
+}
+
+pub fn error_banner_container(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    let p = mode.palette();
+    move |_| container::Style {
+        text_color: Some(p.ink_primary()),
+        background: Some(Background::Color(p.surface())),
+        border: Border {
+            color: with_alpha(p.status_danger(), 0.40),
+            width: 1.0,
+            radius: Radius::from(BANNER_CARD_RADIUS),
         },
         shadow: Shadow::default(),
     }
@@ -1194,5 +1242,56 @@ mod tests {
         let _ = icon;
         assert_eq!(&BRAND_ICON_PNG_32[0..8], b"\x89PNG\r\n\x1a\n");
         assert_eq!(&BRAND_ICON_PNG_128[0..8], b"\x89PNG\r\n\x1a\n");
+    }
+
+    #[test]
+    fn test_full_width_banners_and_cards_use_crisp_card_radius_never_pill() {
+        let assert_card_radius = |name: &str, r: Radius, min: f32, max: f32| {
+            for corner in [r.top_left, r.top_right, r.bottom_right, r.bottom_left] {
+                assert!(
+                    corner >= min && corner <= max,
+                    "{name} must use crisp card radius in [{min}, {max}] (never pill radius), got {corner}"
+                );
+            }
+        };
+
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let theme = mode.iced_theme();
+            let p = mode.palette();
+
+            let ok = success_banner_container(mode)(&theme);
+            assert_card_radius("success_banner_container", ok.border.radius, 10.0, 12.0);
+            assert_eq!(ok.background, Some(Background::Color(p.surface())));
+            assert_eq!(ok.border.width, 1.0);
+
+            let warn = warning_banner_container(mode)(&theme);
+            assert_card_radius("warning_banner_container", warn.border.radius, 10.0, 12.0);
+            assert_eq!(warn.background, Some(Background::Color(p.surface())));
+            assert_eq!(warn.border.width, 1.0);
+
+            let err = error_banner_container(mode)(&theme);
+            assert_card_radius("error_banner_container", err.border.radius, 10.0, 12.0);
+            assert_eq!(err.background, Some(Background::Color(p.surface())));
+            assert_eq!(err.border.width, 1.0);
+
+            for tone in [
+                ToastTone::Accent,
+                ToastTone::Ok,
+                ToastTone::Warn,
+                ToastTone::Danger,
+            ] {
+                let toast = toast_container(mode, tone)(&theme);
+                assert_card_radius("toast_container", toast.border.radius, 10.0, 14.0);
+            }
+
+            let card = card_container(mode)(&theme);
+            assert_card_radius("card_container", card.border.radius, 10.0, 14.0);
+
+            let modal = modal_card_container(mode)(&theme);
+            assert_card_radius("modal_card_container", modal.border.radius, 10.0, 14.0);
+
+            let elevated = elevated_card_container(mode)(&theme);
+            assert_card_radius("elevated_card_container", elevated.border.radius, 8.0, 14.0);
+        }
     }
 }

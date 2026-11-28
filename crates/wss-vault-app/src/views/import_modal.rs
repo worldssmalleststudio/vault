@@ -10,12 +10,12 @@ use crate::icons::{BrandMark, UiIcon, brand_tile, ui_icon, vault_icon};
 use crate::theme::{
     FONT_MEDIUM, FONT_MONO, FONT_SEMIBOLD, ThemeMode, badge_container, canvas_container,
     card_container, chip_button, elevated_card_container, ghost_button, hairline_rule,
-    primary_button, scrollable_style, secondary_button, source_tile_button, text_input_style,
-    with_alpha,
+    primary_button, scrollable_style, secondary_button, source_tile_button,
+    success_banner_container, text_input_style, warning_banner_container, with_alpha,
 };
 use crate::views::{
-    SECRET_INPUT_LINE_HEIGHT, clipped_input, error_banner, field_label, redraw_guarded,
-    section_heading,
+    SECRET_INPUT_LINE_HEIGHT, banner_icon_badge, clipped_input, error_banner, field_label,
+    pluralize, redraw_guarded, section_heading,
 };
 
 struct BrandTileMeta {
@@ -442,8 +442,8 @@ fn view_step_preview(app: &WssVaultApp, mode: ThemeMode) -> Element<'_, Message>
             Element::from(
                 container(
                     text(format!(
-                        "{} duplicate(s) already in vault",
-                        preview.duplicate_count
+                        "{} already in vault",
+                        pluralize(preview.duplicate_count, "duplicate", "duplicates")
                     ))
                     .size(11)
                     .font(FONT_MEDIUM)
@@ -588,10 +588,7 @@ fn view_step_preview(app: &WssVaultApp, mode: ThemeMode) -> Element<'_, Message>
         DuplicatePolicy::Skip => preview_total.saturating_sub(preview.duplicate_count),
         DuplicatePolicy::Update | DuplicatePolicy::KeepBoth => preview_total,
     };
-    let cta_label = format!(
-        "Import {effective_count} Item{}",
-        if effective_count == 1 { "" } else { "s" }
-    );
+    let cta_label = format!("Import {}", pluralize(effective_count, "Item", "Items"));
 
     let mut preview_card_col = column![format_row, kpi_row]
         .spacing(14)
@@ -600,8 +597,8 @@ fn view_step_preview(app: &WssVaultApp, mode: ThemeMode) -> Element<'_, Message>
     if preview.secure_note_count > 0 {
         preview_card_col = preview_card_col.push(
             text(format!(
-                "+ {} Secure Note(s) included",
-                preview.secure_note_count
+                "+ {} included",
+                pluralize(preview.secure_note_count, "Secure Note", "Secure Notes")
             ))
             .size(11.5)
             .color(p.ink_secondary()),
@@ -651,33 +648,53 @@ fn view_step_preview(app: &WssVaultApp, mode: ThemeMode) -> Element<'_, Message>
 
     if !preview.warnings.is_empty() {
         let mut warn_col = column![
-            text(format!("{} Non-Fatal Warning(s)", preview.warnings.len()))
-                .size(12)
-                .font(FONT_SEMIBOLD)
-                .color(p.status_warn()),
+            text(pluralize(
+                preview.warnings.len(),
+                "Non-Fatal Warning",
+                "Non-Fatal Warnings",
+            ))
+            .size(13)
+            .font(FONT_SEMIBOLD)
+            .color(p.ink_primary()),
         ]
-        .spacing(4);
+        .spacing(4)
+        .width(Length::Fill);
 
         for w in preview.warnings.iter().take(6) {
-            warn_col = warn_col.push(text(format!("• {w}")).size(11).color(p.ink_primary()));
+            warn_col = warn_col.push(text(format!("• {w}")).size(11.5).color(p.ink_secondary()));
         }
         if preview.warnings.len() > 6 {
+            let extra = preview.warnings.len() - 6;
             warn_col = warn_col.push(
-                text(format!("…and {} more warning(s)", preview.warnings.len() - 6))
-                    .size(11)
-                    .color(p.ink_muted()),
+                text(format!(
+                    "…and {} more {}",
+                    extra,
+                    if extra == 1 { "warning" } else { "warnings" }
+                ))
+                .size(11)
+                .color(p.ink_muted()),
             );
         }
 
         content = content.push(
-            container(warn_col)
-                .width(Length::Fill)
-                .padding(12)
-                .style(badge_container(
-                    p.status_warn_tint(),
-                    p.ink_primary(),
-                    with_alpha(p.status_warn(), 0.4),
-                )),
+            container(
+                row![
+                    banner_icon_badge(
+                        UiIcon::Warn,
+                        13.0,
+                        28.0,
+                        p.status_warn_tint(),
+                        p.status_warn(),
+                        with_alpha(p.status_warn(), 0.35),
+                    ),
+                    warn_col,
+                ]
+                .spacing(12)
+                .align_y(Alignment::Start),
+            )
+            .width(Length::Fill)
+            .padding([14, 16])
+            .style(warning_banner_container(mode)),
         );
     }
 
@@ -698,7 +715,10 @@ fn view_step_done(app: &WssVaultApp, mode: ThemeMode) -> Element<'_, Message> {
 
     let mut headline_parts = Vec::new();
     if rep.imported_count > 0 {
-        headline_parts.push(format!("Imported {} item(s)", rep.imported_count));
+        headline_parts.push(format!(
+            "Imported {}",
+            pluralize(rep.imported_count, "item", "items")
+        ));
     }
     if rep.updated_count > 0 {
         headline_parts.push(format!("updated {}", rep.updated_count));
@@ -707,7 +727,10 @@ fn view_step_done(app: &WssVaultApp, mode: ThemeMode) -> Element<'_, Message> {
         headline_parts.push("No new items imported".to_string());
     }
     let vault_phrase = if rep.total_vaults_touched > 0 {
-        format!(" across {} vault(s)", rep.total_vaults_touched)
+        format!(
+            " across {}",
+            pluralize(rep.total_vaults_touched, "vault", "vaults")
+        )
     } else {
         String::new()
     };
@@ -715,32 +738,47 @@ fn view_step_done(app: &WssVaultApp, mode: ThemeMode) -> Element<'_, Message> {
 
     let mut detail_parts = Vec::new();
     if rep.vaults_created > 0 {
-        detail_parts.push(format!("{} new vault(s) created", rep.vaults_created));
+        detail_parts.push(format!(
+            "{} created",
+            pluralize(rep.vaults_created, "new vault", "new vaults")
+        ));
     }
     if rep.skipped_duplicates > 0 {
-        detail_parts.push(format!("{} duplicate(s) skipped", rep.skipped_duplicates));
+        detail_parts.push(format!(
+            "{} skipped",
+            pluralize(rep.skipped_duplicates, "duplicate", "duplicates")
+        ));
     }
     detail_parts.push("Encrypted & saved atomically to disk".to_string());
 
     let summary_card = container(
-        column![
-            text(headline)
-                .size(16)
-                .font(FONT_SEMIBOLD)
-                .color(p.status_ok()),
-            text(detail_parts.join(" · "))
-                .size(12)
-                .color(p.ink_secondary()),
+        row![
+            banner_icon_badge(
+                UiIcon::Check,
+                15.0,
+                32.0,
+                p.status_ok_tint(),
+                p.status_ok(),
+                with_alpha(p.status_ok(), 0.35),
+            ),
+            column![
+                text(headline)
+                    .size(14)
+                    .font(FONT_SEMIBOLD)
+                    .color(p.ink_primary()),
+                text(detail_parts.join(" · "))
+                    .size(12)
+                    .color(p.ink_secondary()),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
         ]
-        .spacing(6),
+        .spacing(14)
+        .align_y(Alignment::Center),
     )
     .width(Length::Fill)
-    .padding(16)
-    .style(badge_container(
-        p.status_ok_tint(),
-        p.status_ok(),
-        with_alpha(p.status_ok(), 0.4),
-    ));
+    .padding([16, 18])
+    .style(success_banner_container(mode));
 
     let is_encrypted_source = rep.format == Some(ImportFormat::KeePassKdbx);
     let hygiene_title = if is_encrypted_source {
@@ -755,22 +793,31 @@ fn view_step_done(app: &WssVaultApp, mode: ThemeMode) -> Element<'_, Message> {
     };
 
     let hygiene_banner = container(
-        column![
-            text(hygiene_title)
-                .size(13)
-                .font(FONT_SEMIBOLD)
-                .color(p.status_warn()),
-            text(hygiene_body).size(12).color(p.ink_primary()),
+        row![
+            banner_icon_badge(
+                UiIcon::Warn,
+                15.0,
+                32.0,
+                p.status_warn_tint(),
+                p.status_warn(),
+                with_alpha(p.status_warn(), 0.35),
+            ),
+            column![
+                text(hygiene_title)
+                    .size(14)
+                    .font(FONT_SEMIBOLD)
+                    .color(p.ink_primary()),
+                text(hygiene_body).size(12).color(p.ink_secondary()),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
         ]
-        .spacing(5),
+        .spacing(14)
+        .align_y(Alignment::Start),
     )
     .width(Length::Fill)
-    .padding(14)
-    .style(badge_container(
-        p.status_warn_tint(),
-        p.ink_primary(),
-        with_alpha(p.status_warn(), 0.4),
-    ));
+    .padding([16, 18])
+    .style(warning_banner_container(mode));
 
     let footer = row![
         button(text("Import Another File").size(12).font(FONT_MEDIUM))

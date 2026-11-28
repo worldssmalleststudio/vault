@@ -1641,8 +1641,9 @@ fn parse_proton_pass_json(text: &str, format: ImportFormat) -> Result<ImportPrev
     }
 
     if trashed_skipped > 0 {
+        let noun = if trashed_skipped == 1 { "item" } else { "items" };
         warnings.push(format!(
-            "Skipped {trashed_skipped} trashed Proton Pass item(s)."
+            "Skipped {trashed_skipped} trashed Proton Pass {noun}."
         ));
     }
 

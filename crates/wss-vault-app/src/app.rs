@@ -2586,7 +2586,10 @@ impl WssVaultApp {
                                 self.otp_uri_input.clear();
                                 self.apply_snapshot(snap);
                                 self.set_toast(
-                                    format!("Imported {count} 2FA account(s)"),
+                                    format!(
+                                        "Imported {}",
+                                        views::pluralize(count, "2FA account", "2FA accounts")
+                                    ),
                                     None,
                                     ToastTone::Ok,
                                     4,
@@ -2695,7 +2698,10 @@ impl WssVaultApp {
                         Ok((count, snap)) => {
                             self.apply_snapshot(snap);
                             self.set_toast(
-                                format!("Scanned {count} 2FA account(s)"),
+                                format!(
+                                    "Scanned {}",
+                                    views::pluralize(count, "2FA account", "2FA accounts")
+                                ),
                                 None,
                                 ToastTone::Ok,
                                 4,
@@ -3567,12 +3573,13 @@ impl WssVaultApp {
                         let (title, detail) = if unplugged > 0 {
                             (
                                 format!(
-                                    "Sync complete · {unplugged} USB mirror{} unplugged",
-                                    if unplugged == 1 { "" } else { "s" }
+                                    "Sync complete · {} unplugged",
+                                    views::pluralize(unplugged, "USB mirror", "USB mirrors")
                                 ),
                                 format!(
-                                    "{} · unplugged mirrors will auto-sync on plug",
-                                    format_merge_summary(&resp.summary)
+                                    "{} · unplugged {} will auto-sync on plug",
+                                    format_merge_summary(&resp.summary),
+                                    if unplugged == 1 { "mirror" } else { "mirrors" }
                                 ),
                             )
                         } else {
@@ -3753,11 +3760,14 @@ impl WssVaultApp {
                     Ok((count, snap)) => {
                         self.export_form.error = None;
                         self.export_form.import_wss_passphrase.clear();
-                        self.export_form.status_message =
-                            Some(format!("Merged {count} item(s) from {}", src.display()));
+                        self.export_form.status_message = Some(format!(
+                            "Merged {} from {}",
+                            views::pluralize(count, "item", "items"),
+                            src.display()
+                        ));
                         self.apply_snapshot(snap);
                         self.set_toast(
-                            format!("Imported {count} item(s)"),
+                            format!("Imported {}", views::pluralize(count, "item", "items")),
                             None,
                             ToastTone::Ok,
                             4,
@@ -4249,7 +4259,11 @@ pub fn format_merge_summary(summary: &MergeSummary) -> String {
         parts.push(format!("{} pushed", summary.pushed_to_remote));
     }
     if summary.conflicts_preserved > 0 {
-        parts.push(format!("{} conflict copy", summary.conflicts_preserved));
+        parts.push(views::pluralize(
+            summary.conflicts_preserved,
+            "conflict copy",
+            "conflict copies",
+        ));
     }
     if parts.is_empty() {
         "Vault is up to date".to_string()

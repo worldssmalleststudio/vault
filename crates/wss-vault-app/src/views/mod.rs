@@ -23,8 +23,8 @@ use crate::app::{Message, ToastState};
 use crate::icons::{UiIcon, ui_icon};
 use crate::theme::{
     BRAND_M2_SVG_BYTES, FONT_MEDIUM, FONT_MONO, FONT_SEMIBOLD, ThemeMode, ToastTone,
-    badge_container, ghost_button, inline_action_button, monogram_container, text_input_style,
-    toast_container, with_alpha,
+    badge_container, error_banner_container, ghost_button, inline_action_button,
+    monogram_container, success_banner_container, text_input_style, toast_container, with_alpha,
 };
 
 /// Generous single-line height for password/secret inputs so descenders (`j`, `g`, `p`, `q`, `y`)
@@ -498,35 +498,85 @@ pub fn section_heading<'a>(mode: ThemeMode, title: &'a str) -> Element<'a, Messa
         .into()
 }
 
+/// Clean English singular/plural formatter (e.g. `1 item`, `261 items`, `1 vault`, `2 vaults`).
+pub fn pluralize(count: usize, singular: &str, plural: &str) -> String {
+    if count == 1 {
+        format!("{count} {singular}")
+    } else {
+        format!("{count} {plural}")
+    }
+}
+
+/// Compact circular semantic icon badge used inside full-width banner cards.
+pub fn banner_icon_badge<'a>(
+    icon: UiIcon,
+    icon_size: f32,
+    badge_size: f32,
+    bg: Color,
+    fg: Color,
+    border_col: Color,
+) -> Element<'a, Message> {
+    container(ui_icon(icon, icon_size, fg))
+        .width(Length::Fixed(badge_size))
+        .height(Length::Fixed(badge_size))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .style(badge_container(bg, fg, border_col))
+        .into()
+}
+
 pub fn error_banner<'a>(mode: ThemeMode, msg: String) -> Element<'a, Message> {
     let p = mode.palette();
     container(
-        text(msg)
-            .size(12)
-            .font(FONT_MEDIUM)
-            .color(p.status_danger()),
+        row![
+            banner_icon_badge(
+                UiIcon::Warn,
+                12.0,
+                24.0,
+                p.status_danger_tint(),
+                p.status_danger(),
+                with_alpha(p.status_danger(), 0.35),
+            ),
+            text(msg)
+                .size(12)
+                .font(FONT_MEDIUM)
+                .color(p.ink_primary())
+                .width(Length::Fill),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
     )
     .width(Length::Fill)
-    .padding([10, 12])
-    .style(badge_container(
-        p.status_danger_tint(),
-        p.status_danger(),
-        with_alpha(p.status_danger(), 0.45),
-    ))
+    .padding([11, 14])
+    .style(error_banner_container(mode))
     .into()
 }
 
 pub fn ok_banner<'a>(mode: ThemeMode, msg: String) -> Element<'a, Message> {
     let p = mode.palette();
-    container(text(msg).size(12).font(FONT_MEDIUM).color(p.status_ok()))
-        .width(Length::Fill)
-        .padding([10, 12])
-        .style(badge_container(
-            p.status_ok_tint(),
-            p.status_ok(),
-            with_alpha(p.status_ok(), 0.45),
-        ))
-        .into()
+    container(
+        row![
+            banner_icon_badge(
+                UiIcon::Check,
+                12.0,
+                24.0,
+                p.status_ok_tint(),
+                p.status_ok(),
+                with_alpha(p.status_ok(), 0.35),
+            ),
+            text(msg)
+                .size(12)
+                .font(FONT_MEDIUM)
+                .color(p.ink_primary())
+                .width(Length::Fill),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([11, 14])
+    .style(success_banner_container(mode))
+    .into()
 }
 
 pub fn copyable_field_row<'a>(
@@ -686,4 +736,28 @@ pub fn toast_overlay<'a>(mode: ThemeMode, toast: &'a ToastState) -> Element<'a, 
         .align_y(Alignment::End)
         .padding(20)
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_pluralize_singular_and_plural_forms() {
+        assert_eq!(pluralize(0, "item", "items"), "0 items");
+        assert_eq!(pluralize(1, "item", "items"), "1 item");
+        assert_eq!(pluralize(261, "item", "items"), "261 items");
+        assert_eq!(pluralize(1, "vault", "vaults"), "1 vault");
+        assert_eq!(pluralize(2, "vault", "vaults"), "2 vaults");
+        assert_eq!(pluralize(1, "duplicate", "duplicates"), "1 duplicate");
+        assert_eq!(pluralize(76, "duplicate", "duplicates"), "76 duplicates");
+        assert_eq!(
+            pluralize(1, "conflict copy", "conflict copies"),
+            "1 conflict copy"
+        );
+        assert_eq!(
+            pluralize(3, "conflict copy", "conflict copies"),
+            "3 conflict copies"
+        );
+    }
 }
