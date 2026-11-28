@@ -108,11 +108,87 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     .width(Length::Fill)
     .padding([12, 16]);
 
+    let portable_mode = app.is_portable_mode();
+    let favicons_on = app.effective_fetch_favicons();
+    let cached_count = app.favicons.cached_disk_count();
+
+    let favicon_subtitle = if portable_mode {
+        "Disabled automatically in Portable USB Mode so zero icon cache files are written to this host. Built-in offline brand icons stay active.".to_string()
+    } else if cached_count > 0 {
+        format!(
+            "Fetches icons for sites not in the built-in offline pack using root domain only (cached locally, zero paths or credentials sent) · {cached_count} cached."
+        )
+    } else {
+        "Fetches icons for sites not in the built-in offline pack using root domain only (cached locally, zero paths or credentials sent).".to_string()
+    };
+
+    let off_btn = {
+        let b = button(text("Off").size(12).font(FONT_MEDIUM))
+            .padding([6, 11])
+            .style(segmented_item_button(mode, !favicons_on));
+        if portable_mode {
+            b
+        } else {
+            b.on_press(Message::SettingsFetchFaviconsToggled(false))
+        }
+    };
+    let on_btn = {
+        let b = button(text("On").size(12).font(FONT_MEDIUM))
+            .padding([6, 11])
+            .style(segmented_item_button(mode, favicons_on));
+        if portable_mode {
+            b
+        } else {
+            b.on_press(Message::SettingsFetchFaviconsToggled(true))
+        }
+    };
+
+    let clear_cache_btn = {
+        let b = button(text("Clear icon cache").size(11.5).font(FONT_MEDIUM))
+            .padding([6, 10])
+            .style(secondary_button(mode));
+        if portable_mode {
+            b
+        } else {
+            b.on_press(Message::SettingsClearFaviconCache)
+        }
+    };
+
+    let favicons_row = container(
+        row![
+            column![
+                text("Load website favicons")
+                    .size(13)
+                    .font(FONT_MEDIUM)
+                    .color(p.ink_primary()),
+                text(favicon_subtitle)
+                    .size(12)
+                    .color(p.ink_secondary()),
+            ]
+            .spacing(3)
+            .width(Length::Fill),
+            row![
+                container(row![off_btn, on_btn].spacing(2).align_y(Alignment::Center))
+                    .padding(3)
+                    .style(segmented_bar_container(mode)),
+                clear_cache_btn,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([12, 16]);
+
     let appearance = container(
         column![
             theme_row,
             horizontal_rule(1).style(hairline_rule(mode)),
             scale_row,
+            horizontal_rule(1).style(hairline_rule(mode)),
+            favicons_row,
         ]
         .width(Length::Fill),
     )

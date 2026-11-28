@@ -103,6 +103,7 @@ WSS Vault supports unlimited multi-target sync: a **Local Primary** `.wssvault` 
 - **Passphrase-mismatch abort guard:** When a remote `.wssvault` already exists on any Cloud or Mirror destination, `sync_single_provider` parses and decrypts it locally before merging or writing. If decryption fails (wrong passphrase or unrelated vault), sync aborts with `VaultError::SyncDecryptionFailed` and never overwrites the target file.
 - **Optimistic concurrency (ETag / `If-Match`):** S3, WebDAV, and Folder/USB providers send conditional updates (`If-Match` or mtime+size precondition) and retry up to 3 times (`MAX_SYNC_ATTEMPTS`) on `412 Precondition Failed` so concurrent devices re-pull and merge instead of clobbering each other.
 - **Pure-Rust TLS:** Network requests use `reqwest` compiled with `default-features = false, features = ["rustls-tls", "http2"]` (`crates/wss-vault-core/Cargo.toml`), avoiding system OpenSSL linkage.
+- **Website logos & optional favicon cache:** The built-in Simple Icons brand pack (`crates/wss-vault-app/src/icons.rs`) is 100% embedded offline with zero network traffic. Optional website favicon loading (`crates/wss-vault-app/src/favicons.rs`) is strictly opt-in (off by default), sends only registrable root domains over `rustls` HTTPS (never paths, usernames, or credentials), caches normalized PNGs locally with `0o600` permissions, and is automatically disabled in Portable USB Mode.
 
 ## 5. Threat Model & Non-Goals
 

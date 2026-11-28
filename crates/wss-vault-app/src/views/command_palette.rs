@@ -27,6 +27,7 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         ("Sync All Now", "Run encrypted convergence across all configured destinations", PaletteAction::SyncNow),
         ("Export & Backup", "Portable .wssvault & KeePass .kdbx", PaletteAction::OpenExportBackup),
         ("Settings", "Auto-lock, clipboard, passphrase", PaletteAction::OpenSettings),
+        ("Toggle Website Favicons", "Opt-in online favicons for sites outside offline pack", PaletteAction::ToggleFavicons),
         ("Toggle Light / Dark Theme", "Porcelain Light ↔ Matte Carbon", PaletteAction::ToggleTheme),
         ("Lock Vault", "Zeroize memory & lock immediately", PaletteAction::LockVault),
     ];

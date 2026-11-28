@@ -9,11 +9,11 @@ use wss_vault_core::vault::models::{ItemType, LiveOtpEntry};
 use crate::app::{Message, WssVaultApp};
 use crate::icons::{UiIcon, totp_countdown_ring_svg, ui_icon};
 use crate::theme::{
-    FONT_MEDIUM, FONT_MONO, FONT_SEMIBOLD, ThemeMode, canvas_container, card_container,
+    FONT_MEDIUM, FONT_MONO, FONT_SEMIBOLD, canvas_container, card_container,
     elevated_card_container, hairline_rule, primary_button, scrollable_style, secondary_button,
     text_input_style,
 };
-use crate::views::{clipped_input, format_otp_code, monogram_badge};
+use crate::views::{clipped_input, format_otp_code, otp_entry_badge};
 
 pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     let mode = app.theme_mode;
@@ -138,9 +138,9 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         let mut idx = 0;
         while idx < entries.len() {
             let mut r = row![].spacing(12).width(Length::Fill);
-            r = r.push(otp_card(mode, entries[idx]));
+            r = r.push(otp_card(app, entries[idx]));
             if idx + 1 < entries.len() {
-                r = r.push(otp_card(mode, entries[idx + 1]));
+                r = r.push(otp_card(app, entries[idx + 1]));
             } else {
                 r = r.push(Space::with_width(Length::Fill));
             }
@@ -180,7 +180,8 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     .into()
 }
 
-fn otp_card<'a>(mode: ThemeMode, entry: &'a LiveOtpEntry) -> Element<'a, Message> {
+fn otp_card<'a>(app: &'a WssVaultApp, entry: &'a LiveOtpEntry) -> Element<'a, Message> {
+    let mode = app.theme_mode;
     let p = mode.palette();
     let live = &entry.live;
     let urgent = live.otp_type == OtpType::Totp && live.remaining_seconds <= 5;
@@ -237,7 +238,7 @@ fn otp_card<'a>(mode: ThemeMode, entry: &'a LiveOtpEntry) -> Element<'a, Message
 
     let top_row = row![
         row![
-            monogram_badge(mode, heading, 32.0),
+            otp_entry_badge(app, entry, 32.0),
             column![
                 text(heading)
                     .size(13.5)

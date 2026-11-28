@@ -44,6 +44,8 @@ use wss_vault_core::vault::prefs::{
 };
 use wss_vault_core::vault::store::VaultManager;
 
+use crate::favicons::{FaviconStore, fetch_and_cache_favicon, load_cached_favicon_from};
+use crate::icons::brand_tile_for_domain;
 use crate::theme::{ThemeMode, ToastTone, modal_backdrop};
 use crate::views;
 
@@ -1097,6 +1099,9 @@ pub struct WssVaultApp {
 
     // Toast notification (includes 20s smart clipboard countdown)
     pub toast: Option<ToastState>,
+
+    // Opt-in privacy-first favicon cache (Layer 2; disabled by default & in Portable Mode)
+    pub favicons: FaviconStore,
 }
 
 // ============================================================================
@@ -1330,6 +1335,8 @@ pub enum Message {
     // Settings
     OpenSettingsModal,
     SettingsUiScaleChanged(f64),
+    SettingsFetchFaviconsToggled(bool),
+    SettingsClearFaviconCache,
     SettingsAutoLockChanged(u32),
     SettingsClipboardSecondsChanged(u32),
     SettingsCurrentPassChanged(String),
@@ -1337,6 +1344,16 @@ pub enum Message {
     SettingsConfirmPassChanged(String),
     SettingsChangePassSubmit,
     SettingsPassChanged(Result<VaultSnapshot, String>),
+
+    // Background Opt-In Favicon Loading
+    FaviconsLoadedFromDisk {
+        hits: Vec<(String, Vec<u8>)>,
+        misses: Vec<String>,
+    },
+    FaviconFetched {
+        domain: String,
+        png_bytes: Option<Vec<u8>>,
+    },
 
     // Command Palette (Ctrl+K)
     ToggleCommandPalette,
@@ -1357,6 +1374,7 @@ pub enum PaletteAction {
     OpenExportBackup,
     OpenUniversalImport,
     OpenSettings,
+    ToggleFavicons,
     ToggleTheme,
     LockVault,
     SyncNow,
@@ -1403,9 +1421,18 @@ impl WssVaultApp {
             settings_form: SettingsForm::default(),
             palette_query: String::new(),
             toast: None,
+            favicons: FaviconStore::default_store(),
         };
 
         (app, Task::none())
+    }
+
+    pub fn is_portable_mode(&self) -> bool {
+        self.lock_form.portable_info.is_some()
+    }
+
+    pub fn effective_fetch_favicons(&self) -> bool {
+        self.prefs.effective_fetch_favicons(self.is_portable_mode())
     }
 
     pub fn title(&self) -> String {
@@ -1639,6 +1666,78 @@ impl WssVaultApp {
         self.new_sub_vault_name.clear();
         self.new_sub_vault_icon = "folder".to_string();
         self.lock_form.clear_secrets();
+        self.favicons.clear_memory();
+    }
+
+    /// Collects uncached, non-offline-pack registrable domains for currently unlocked items and
+    /// launches a non-blocking background disk-cache probe (followed by bounded HTTP fetches
+    /// for misses). Returns `Task::none()` immediately if favicons are disabled or Portable Mode
+    /// is active (100% zero network, zero disk I/O).
+    fn schedule_missing_favicons(&mut self) -> Task<Message> {
+        if !self.snapshot.unlocked || !self.effective_fetch_favicons() {
+            return Task::none();
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut domains = Vec::new();
+        for item in &self.snapshot.items {
+            if let Some(domain) = views::item_registrable_domain(item) {
+                if brand_tile_for_domain(&domain).is_none()
+                    && self.favicons.needs_lookup(&domain)
+                    && seen.insert(domain.clone())
+                {
+                    domains.push(domain);
+                }
+            }
+        }
+        if domains.is_empty() {
+            return self.spawn_favicon_fetch_slots();
+        }
+        self.favicons.mark_disk_probe_started(&domains);
+        let cache_dir = self.favicons.cache_dir().to_path_buf();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let mut hits = Vec::new();
+                    let mut misses = Vec::new();
+                    for domain in domains {
+                        if let Some(bytes) = load_cached_favicon_from(&cache_dir, &domain) {
+                            hits.push((domain, bytes));
+                        } else {
+                            misses.push(domain);
+                        }
+                    }
+                    (hits, misses)
+                })
+                .await
+                .unwrap_or_default()
+            },
+            |(hits, misses)| Message::FaviconsLoadedFromDisk { hits, misses },
+        )
+    }
+
+    fn spawn_favicon_fetch_slots(&mut self) -> Task<Message> {
+        if !self.snapshot.unlocked || !self.effective_fetch_favicons() {
+            return Task::none();
+        }
+        let batch = self.favicons.drain_fetch_slots();
+        if batch.is_empty() {
+            return Task::none();
+        }
+        let cache_dir = self.favicons.cache_dir().to_path_buf();
+        let tasks: Vec<Task<Message>> = batch
+            .into_iter()
+            .map(|domain| {
+                let dir = cache_dir.clone();
+                Task::perform(
+                    async move {
+                        let png_bytes = fetch_and_cache_favicon(dir, domain.clone()).await;
+                        (domain, png_bytes)
+                    },
+                    |(domain, png_bytes)| Message::FaviconFetched { domain, png_bytes },
+                )
+            })
+            .collect();
+        Task::batch(tasks)
     }
 
     fn set_toast(
@@ -1957,6 +2056,7 @@ impl WssVaultApp {
                             4,
                             false,
                         );
+                        return self.schedule_missing_favicons();
                     }
                     Err(err) => {
                         self.lock_form.error = Some(err);
@@ -3214,7 +3314,9 @@ impl WssVaultApp {
                             4,
                             false,
                         );
-                        self.schedule_debounced_sync()
+                        let sync_task = self.schedule_debounced_sync();
+                        let fav_task = self.schedule_missing_favicons();
+                        Task::batch([sync_task, fav_task])
                     }
                     Err(e) => {
                         if let Some(ref mut f) = self.editor_form {
@@ -3589,6 +3691,7 @@ impl WssVaultApp {
                             )
                         };
                         self.set_toast(title, Some(detail), ToastTone::Ok, 4, false);
+                        return self.schedule_missing_favicons();
                     }
                     Err(e) => {
                         self.sync_status = self.sync_engine.get_status(&self.vault);
@@ -3773,7 +3876,9 @@ impl WssVaultApp {
                             4,
                             false,
                         );
-                        self.schedule_debounced_sync()
+                        let sync_task = self.schedule_debounced_sync();
+                        let fav_task = self.schedule_missing_favicons();
+                        Task::batch([sync_task, fav_task])
                     }
                     Err(e) => {
                         self.export_form.error = Some(e.to_string());
@@ -3981,7 +4086,9 @@ impl WssVaultApp {
                             5,
                             false,
                         );
-                        self.schedule_debounced_sync()
+                        let sync_task = self.schedule_debounced_sync();
+                        let fav_task = self.schedule_missing_favicons();
+                        Task::batch([sync_task, fav_task])
                     }
                     Err(e) => {
                         self.import_modal.error = Some(e.to_string());
@@ -3996,6 +4103,7 @@ impl WssVaultApp {
                     return Task::none();
                 }
                 self.settings_form = SettingsForm::default();
+                self.favicons.refresh_disk_count(self.is_portable_mode());
                 self.active_modal = None;
                 self.editor_form = None;
                 self.sync_editor = None;
@@ -4008,6 +4116,85 @@ impl WssVaultApp {
                 #[cfg(not(test))]
                 let _ = save_preferences(&self.prefs);
                 Task::none()
+            }
+
+            Message::SettingsFetchFaviconsToggled(enabled) => {
+                if self.is_portable_mode() {
+                    self.prefs.fetch_favicons = false;
+                    self.favicons.clear_memory();
+                    self.set_toast(
+                        "Disabled in Portable USB Mode",
+                        Some("Built-in offline brand icons remain active with zero host cache writes.".to_string()),
+                        ToastTone::Warn,
+                        4,
+                        false,
+                    );
+                    return Task::none();
+                }
+                self.prefs.fetch_favicons = enabled;
+                #[cfg(not(test))]
+                let _ = save_preferences(&self.prefs);
+                if enabled {
+                    self.set_toast(
+                        "Website favicons enabled",
+                        Some("Loads root-domain icons for sites outside the offline pack".to_string()),
+                        ToastTone::Ok,
+                        4,
+                        false,
+                    );
+                    self.schedule_missing_favicons()
+                } else {
+                    self.favicons.clear_memory();
+                    self.set_toast(
+                        "Website favicons disabled",
+                        Some("Using 100% offline brand icons & smart monograms only".to_string()),
+                        ToastTone::Accent,
+                        4,
+                        false,
+                    );
+                    Task::none()
+                }
+            }
+
+            Message::SettingsClearFaviconCache => {
+                let portable = self.is_portable_mode();
+                match self.favicons.clear_all(portable) {
+                    Ok(removed) => {
+                        let detail = if removed == 0 {
+                            "Icon cache was already empty".to_string()
+                        } else {
+                            format!(
+                                "Removed {removed} cached icon{}",
+                                if removed == 1 { "" } else { "s" }
+                            )
+                        };
+                        self.set_toast("Icon cache cleared", Some(detail), ToastTone::Ok, 4, false);
+                    }
+                    Err(e) => {
+                        self.settings_form.error = Some(e);
+                    }
+                }
+                Task::none()
+            }
+
+            Message::FaviconsLoadedFromDisk { hits, misses } => {
+                if !self.snapshot.unlocked || !self.effective_fetch_favicons() {
+                    return Task::none();
+                }
+                self.favicons.apply_disk_probe_results(hits, misses);
+                self.spawn_favicon_fetch_slots()
+            }
+
+            Message::FaviconFetched { domain, png_bytes } => {
+                if !self.snapshot.unlocked {
+                    return Task::none();
+                }
+                self.favicons.record_fetch_result(domain, png_bytes);
+                if self.effective_fetch_favicons() {
+                    self.spawn_favicon_fetch_slots()
+                } else {
+                    Task::none()
+                }
             }
 
             Message::SettingsAutoLockChanged(minutes) => {
@@ -4139,6 +4326,10 @@ impl WssVaultApp {
                         self.update(Message::OpenUniversalImportModal)
                     }
                     PaletteAction::OpenSettings => self.update(Message::OpenSettingsModal),
+                    PaletteAction::ToggleFavicons => {
+                        let next = !self.effective_fetch_favicons();
+                        self.update(Message::SettingsFetchFaviconsToggled(next))
+                    }
                     PaletteAction::ToggleTheme => self.update(Message::ToggleTheme),
                     PaletteAction::LockVault => self.update(Message::LockVault),
                     PaletteAction::SyncNow => self.update(Message::SyncNowClicked),
@@ -6032,6 +6223,67 @@ Stripe,https://dashboard.stripe.com,billing@wss.io,,StripePass!2,Payments,,Banki
                 assert_eq!(px.len(), 1220 * 780 * 4);
             }
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_app_favicons_opt_in_portable_guard_and_lock_memory_clear() {
+        let dir = std::env::temp_dir().join(format!("wss-app-fav-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let vault_path = dir.join("test.wssvault");
+        let cache_dir = dir.join("cache");
+
+        let (mut app, _) = WssVaultApp::new();
+        app.favicons = FaviconStore::new(cache_dir.clone());
+        app.lock_form.portable_info = None;
+
+        // Default is strictly OFF (zero network)
+        assert!(!app.prefs.fetch_favicons);
+        assert!(!app.effective_fetch_favicons());
+
+        let snap = app
+            .vault
+            .create_vault_file(&vault_path, "correct-horse-battery-staple")
+            .unwrap();
+        let _ = app.update(Message::VaultOpened(Ok(snap)));
+        app.prefs.fetch_favicons = false;
+
+        // Opt-in via Command Palette toggle enables favicons
+        let _ = app.update(Message::PaletteRunAction(PaletteAction::ToggleFavicons));
+        assert!(app.prefs.fetch_favicons);
+        assert!(app.effective_fetch_favicons());
+
+        // Inject a fake cached PNG favicon into the store and confirm lock wipes it from memory
+        let mut img = image::RgbaImage::new(16, 16);
+        for px in img.pixels_mut() {
+            *px = image::Rgba([0xF5, 0xE0, 0x27, 0xFF]);
+        }
+        let mut buf = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+        let normalized = crate::favicons::decode_and_normalize_favicon(&buf.into_inner()).unwrap();
+        crate::favicons::save_cached_favicon_to(&cache_dir, "2captcha.com", &normalized).unwrap();
+
+        let _ = app.update(Message::FaviconsLoadedFromDisk {
+            hits: vec![("2captcha.com".to_string(), normalized)],
+            misses: vec![],
+        });
+        assert!(app.favicons.get_handle("2captcha.com").is_some());
+
+        // Locking clears in-memory favicon handles
+        let _ = app.update(Message::LockVault);
+        assert!(app.favicons.get_handle("2captcha.com").is_none());
+
+        // Portable Mode always blocks enabling favicons
+        app.lock_form.portable_info = Some(PortableVaultInfo {
+            vault_path: vault_path.clone(),
+            exists: true,
+            reason: "Test portable".to_string(),
+        });
+        assert!(!app.effective_fetch_favicons());
+        let _ = app.update(Message::SettingsFetchFaviconsToggled(true));
+        assert!(!app.prefs.fetch_favicons);
+        assert!(!app.effective_fetch_favicons());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

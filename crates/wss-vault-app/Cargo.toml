@@ -12,13 +12,15 @@ path = "src/main.rs"
 
 [dependencies]
 wss-vault-core = { path = "../wss-vault-core" }
-iced = { version = "0.13", default-features = false, features = ["tiny-skia", "svg", "tokio", "advanced"] }
+iced = { version = "0.13", default-features = false, features = ["tiny-skia", "svg", "image", "tokio", "advanced"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }
 chrono = "0.4"
 uuid = { version = "1", features = ["v4"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "ico", "jpeg", "webp", "gif"] }
 zeroize = "1.8"
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2"] }
+dirs = "6"
 
 [dev-dependencies]
 iced_tiny_skia = { version = "0.13", default-features = false, features = ["svg"] }

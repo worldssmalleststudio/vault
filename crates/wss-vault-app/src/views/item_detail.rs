@@ -17,7 +17,7 @@ use crate::theme::{
 };
 use crate::views::{
     brand_svg, clipped_input, copyable_field_row, field_label, format_bytes, format_otp_code,
-    format_relative_sync_time, monogram_badge, section_heading,
+    format_relative_sync_time, item_badge, section_heading,
 };
 
 pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
@@ -117,7 +117,7 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
 
     let header = row![
         row![
-            monogram_badge(mode, &item.title, 42.0),
+            item_badge(app, item, 42.0),
             column![
                 text(&item.title)
                     .size(17)

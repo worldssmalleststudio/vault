@@ -10,7 +10,7 @@ use crate::theme::{
     mini_chip_container, primary_button, scrollable_style, secondary_button, text_input_style,
     with_alpha,
 };
-use crate::views::{clipped_input, monogram_badge};
+use crate::views::{clipped_input, item_badge};
 
 pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     let mode = app.theme_mode;
@@ -133,7 +133,7 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
             }
 
             let row_body = row![
-                monogram_badge(mode, &item.title, 32.0),
+                item_badge(app, item, 32.0),
                 column![
                     title_row,
                     text(subtitle).size(11.5).color(p.ink_secondary()),

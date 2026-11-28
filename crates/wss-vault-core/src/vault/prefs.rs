@@ -34,6 +34,11 @@ pub struct AppPreferences {
     pub auto_lock_seconds: u32,
     #[serde(default = "default_ui_scale")]
     pub ui_scale: f64,
+    /// Opt-in privacy setting to fetch website favicons for domains outside the built-in
+    /// offline Simple Icons pack. Defaults to `false` (100% zero-network by default) and is
+    /// always forced `false` in Portable USB Mode.
+    #[serde(default)]
+    pub fetch_favicons: bool,
 }
 
 fn default_theme() -> String {
@@ -56,6 +61,12 @@ impl AppPreferences {
     pub fn set_ui_scale(&mut self, scale: f64) {
         self.ui_scale = clamp_ui_scale(scale);
     }
+
+    /// Returns whether online favicon loading is actively allowed.
+    /// Always returns `false` in Portable USB Mode so zero host cache files are written.
+    pub fn effective_fetch_favicons(&self, portable_mode: bool) -> bool {
+        !portable_mode && self.fetch_favicons
+    }
 }
 
 impl Default for AppPreferences {
@@ -66,6 +77,7 @@ impl Default for AppPreferences {
             recent_vault_paths: Vec::new(),
             auto_lock_seconds: default_auto_lock_seconds(),
             ui_scale: default_ui_scale(),
+            fetch_favicons: false,
         }
     }
 }
@@ -329,6 +341,41 @@ mod tests {
         std::fs::write(&file, r#"{"theme":"dark","ui_scale":0.2}"#).unwrap();
         let clamped_lo = load_preferences_from(&file);
         assert!((clamped_lo.ui_scale - MIN_UI_SCALE).abs() < f64::EPSILON);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_fetch_favicons_default_false_persistence_and_portable_guard() {
+        // 1. Strict privacy default: false
+        let def = AppPreferences::default();
+        assert!(!def.fetch_favicons);
+        assert!(!def.effective_fetch_favicons(false));
+        assert!(!def.effective_fetch_favicons(true));
+
+        // 2. Legacy prefs.json without fetch_favicons defaults cleanly to false
+        let legacy: AppPreferences =
+            serde_json::from_str(r#"{"theme":"dark","auto_lock_seconds":300}"#).unwrap();
+        assert!(!legacy.fetch_favicons);
+
+        // 3. Opt-in persists cleanly, yet Portable Mode always disables it
+        let dir = std::env::temp_dir().join(format!("wss-prefs-fav-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("prefs.json");
+
+        let mut prefs = AppPreferences::default();
+        prefs.fetch_favicons = true;
+        assert!(prefs.effective_fetch_favicons(false));
+        assert!(
+            !prefs.effective_fetch_favicons(true),
+            "Portable Mode must always disable online favicon fetching"
+        );
+
+        save_preferences_to(&file, &prefs).unwrap();
+        let loaded = load_preferences_from(&file);
+        assert!(loaded.fetch_favicons);
+        assert!(loaded.effective_fetch_favicons(false));
+        assert!(!loaded.effective_fetch_favicons(true));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

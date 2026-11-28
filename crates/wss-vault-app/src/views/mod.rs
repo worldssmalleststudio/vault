@@ -14,13 +14,14 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self as adv_renderer, Quad};
 use iced::advanced::widget::{Operation, Tree, Widget};
 use iced::advanced::{Clipboard, Shell, mouse, overlay};
-use iced::widget::{TextInput, button, column, container, row, svg, text, text_input};
+use iced::widget::{TextInput, button, column, container, image as iced_image, row, svg, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Event, Length, Rectangle, Shadow, Size, Theme, Vector};
 
-use wss_vault_core::vault::models::ItemType;
+use wss_vault_core::vault::domain::{extract_registrable_domain, smart_monogram};
+use wss_vault_core::vault::models::{ItemData, ItemType, LiveOtpEntry, VaultItemView};
 
-use crate::app::{Message, ToastState};
-use crate::icons::{UiIcon, ui_icon};
+use crate::app::{Message, ToastState, WssVaultApp};
+use crate::icons::{UiIcon, brand_tile_for_domain, brand_tile_for_name, ui_icon};
 use crate::theme::{
     BRAND_M2_SVG_BYTES, FONT_MEDIUM, FONT_MONO, FONT_SEMIBOLD, ThemeMode, ToastTone,
     badge_container, error_banner_container, ghost_button, inline_action_button,
@@ -649,29 +650,17 @@ pub fn copyable_field_row<'a>(
     }
 }
 
-pub fn monogram_initials(title: &str) -> String {
-    let words: Vec<&str> = title
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .collect();
-    let raw = if words.len() >= 2 {
-        let a = words[0].chars().next().unwrap_or('?');
-        let b = words[1].chars().next().unwrap_or('?');
-        format!("{a}{b}")
-    } else if let Some(first) = words.first() {
-        first.chars().take(2).collect::<String>()
-    } else {
-        "VA".to_string()
-    };
-    raw.to_uppercase()
-}
-
-pub fn monogram_badge<'a>(mode: ThemeMode, title: &str, size: f32) -> Element<'a, Message> {
+pub fn monogram_badge_for<'a>(
+    mode: ThemeMode,
+    title: &str,
+    primary_url: Option<&str>,
+    size: f32,
+) -> Element<'a, Message> {
     let p = mode.palette();
     let font_size = if size >= 40.0 { 15.0 } else { 12.0 };
     let radius = if size >= 40.0 { 10.0 } else { 8.0 };
     container(
-        text(monogram_initials(title))
+        text(smart_monogram(title, primary_url))
             .size(font_size)
             .font(FONT_SEMIBOLD)
             .color(p.ink_primary()),
@@ -682,6 +671,141 @@ pub fn monogram_badge<'a>(mode: ThemeMode, title: &str, size: f32) -> Element<'a
     .align_y(Alignment::Center)
     .style(monogram_container(mode, radius))
     .into()
+}
+
+/// Renders a cached website PNG favicon cleanly inside a rounded badge container matching
+/// `monogram_badge` dimensions (`32x32` or `42x42`).
+pub fn favicon_tile<'a>(
+    mode: ThemeMode,
+    handle: iced_image::Handle,
+    size: f32,
+) -> Element<'a, Message> {
+    let radius = if size >= 40.0 { 10.0 } else { 8.0 };
+    let inner = (size * 0.625).round().max(18.0);
+    container(
+        iced_image(handle)
+            .width(Length::Fixed(inner))
+            .height(Length::Fixed(inner)),
+    )
+    .width(Length::Fixed(size))
+    .height(Length::Fixed(size))
+    .align_x(Alignment::Center)
+    .align_y(Alignment::Center)
+    .style(monogram_container(mode, radius))
+    .into()
+}
+
+/// Extracts the first non-empty URL associated with a vault item (if any).
+pub fn item_primary_url(item: &VaultItemView) -> Option<&str> {
+    match &item.data {
+        ItemData::Login(l) => l.urls.iter().map(|s| s.trim()).find(|s| !s.is_empty()),
+        _ => None,
+    }
+}
+
+/// Extracts the registrable root domain for a vault item from its URLs, issuer, institution, or title.
+pub fn item_registrable_domain(item: &VaultItemView) -> Option<String> {
+    match &item.data {
+        ItemData::Login(l) => {
+            for u in &l.urls {
+                if let Some(d) = extract_registrable_domain(u) {
+                    return Some(d);
+                }
+            }
+            extract_registrable_domain(&item.title)
+        }
+        ItemData::Authenticator(a) => extract_registrable_domain(&a.otp.issuer)
+            .or_else(|| extract_registrable_domain(&item.title)),
+        ItemData::BankCard(b) => extract_registrable_domain(&b.institution_name)
+            .or_else(|| extract_registrable_domain(&item.title)),
+        ItemData::SecureNote(_) => extract_registrable_domain(&item.title),
+    }
+}
+
+/// Renders the best available badge for a vault item (`32x32` list row or `42x42` detail header):
+/// 1. Layer 1: 100% offline embedded Simple Icons brand tile (zero network)
+/// 2. Layer 2: Opt-in locally cached PNG favicon (when enabled & not in Portable Mode)
+/// 3. Layer 3: Smart root-domain monogram fallback
+pub fn item_badge<'a>(
+    app: &'a WssVaultApp,
+    item: &VaultItemView,
+    size: f32,
+) -> Element<'a, Message> {
+    let mode = app.theme_mode;
+    let domain = item_registrable_domain(item);
+
+    // Layer 1: 100% offline embedded brand icon pack
+    if let Some(ref d) = domain {
+        if let Some(tile) = brand_tile_for_domain(d) {
+            return tile.render(mode, size);
+        }
+    }
+    if let ItemData::BankCard(ref b) = item.data {
+        if !b.institution_name.trim().is_empty() {
+            if let Some(tile) = brand_tile_for_name(&b.institution_name, item.item_type) {
+                return tile.render(mode, size);
+            }
+        }
+    }
+    if let ItemData::Authenticator(ref a) = item.data {
+        if !a.otp.issuer.trim().is_empty() {
+            if let Some(tile) = brand_tile_for_name(&a.otp.issuer, item.item_type) {
+                return tile.render(mode, size);
+            }
+        }
+    }
+    if let Some(tile) = brand_tile_for_name(&item.title, item.item_type) {
+        return tile.render(mode, size);
+    }
+
+    // Layer 2: Opt-in locally cached PNG favicon
+    if app.effective_fetch_favicons() {
+        if let Some(ref d) = domain {
+            if let Some(handle) = app.favicons.get_handle(d) {
+                return favicon_tile(mode, handle, size);
+            }
+        }
+    }
+
+    // Layer 3: Smart root-domain monogram
+    monogram_badge_for(mode, &item.title, item_primary_url(item), size)
+}
+
+/// Renders the badge for a live Authenticator card (`32x32`), resolving via the backing vault item
+/// when available (so Login items with TOTP reuse their URL domain logo/favicon seamlessly).
+pub fn otp_entry_badge<'a>(
+    app: &'a WssVaultApp,
+    entry: &LiveOtpEntry,
+    size: f32,
+) -> Element<'a, Message> {
+    if let Some(item) = app.snapshot.items.iter().find(|i| i.id == entry.item_id) {
+        return item_badge(app, item, size);
+    }
+    let mode = app.theme_mode;
+    let heading = if !entry.issuer.trim().is_empty() {
+        entry.issuer.as_str()
+    } else {
+        entry.title.as_str()
+    };
+    let domain = extract_registrable_domain(&entry.issuer)
+        .or_else(|| extract_registrable_domain(&entry.title));
+
+    if let Some(ref d) = domain {
+        if let Some(tile) = brand_tile_for_domain(d) {
+            return tile.render(mode, size);
+        }
+    }
+    if let Some(tile) = brand_tile_for_name(heading, entry.item_type) {
+        return tile.render(mode, size);
+    }
+    if app.effective_fetch_favicons() {
+        if let Some(ref d) = domain {
+            if let Some(handle) = app.favicons.get_handle(d) {
+                return favicon_tile(mode, handle, size);
+            }
+        }
+    }
+    monogram_badge_for(mode, heading, None, size)
 }
 
 pub fn toast_overlay<'a>(mode: ThemeMode, toast: &'a ToastState) -> Element<'a, Message> {

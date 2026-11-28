@@ -1,4 +1,5 @@
 mod app;
+mod favicons;
 mod icons;
 mod theme;
 mod views;
