@@ -88,61 +88,80 @@ const SVG_WARN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 
 
 // ============================================================================
 // BRAND MARKS FOR BRAND-COLORED 32x32 ICON TILES (Universal Import + Sync)
+// Third-party brand mark vector paths are sourced from Simple Icons (CC0-1.0
+// public domain, https://simpleicons.org), each normalized to `viewBox="0 0 24 24"`
+// with explicit hex `fill` attributes on `<path>` (never `currentColor`) so
+// Iced's `usvg`/`resvg`/`tiny-skia` pipeline renders them crisply and reliably.
 // ============================================================================
 
-/// Authentic Proton Pass overlapping rounded-diamond mark (two layered angled diamonds,
-/// NOT a generic shield) rendered in crisp white line/mark on `#6D4AFF` Proton tile.
-const BRAND_PROTON_PASS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><path d="M5.2 9.4l4.6-4.6a2.3 2.3 0 0 1 3.25 0l5.75 5.75a2.1 2.1 0 0 1 0 2.95l-5.75 5.75a2.3 2.3 0 0 1-3.25 0l-4.6-4.6a2.2 2.2 0 0 1 0-3.1z" stroke="#FFFFFF" stroke-width="2" stroke-linejoin="round"/><path d="M9.6 8.3l3.1-3.1a1.5 1.5 0 0 1 2.1 0l4.3 4.3a1.5 1.5 0 0 1 0 2.1l-4.3 4.3a1.5 1.5 0 0 1-2.1 0l-3.1-3.1a1.5 1.5 0 0 1 0-2.1z" fill="#FFFFFF" fill-opacity="0.28" stroke="#FFFFFF" stroke-width="1.7" stroke-linejoin="round"/></svg>"##;
+/// Proton Pass overlapping rounded-diamond mark (Simple Icons `protonpass`, CC0-1.0)
+/// rendered in crisp `#FFFFFF` on `#6D4AFF` Proton tile.
+const BRAND_PROTON_PASS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#FFFFFF" d="M6.918 3.33c.837-.837 1.256-1.255 1.738-1.412a2.114 2.114 0 0 1 1.307 0c.482.157.9.575 1.738 1.413l6.278 6.277c.837.837 1.255 1.256 1.412 1.739.138.424.138.881 0 1.306-.157.483-.575.901-1.412 1.738L11.7 20.67c-.837.837-1.256 1.256-1.738 1.412a2.114 2.114 0 0 1-1.307 0c-.482-.156-.9-.575-1.738-1.412l-3.886-3.886C1.358 15.109.52 14.27.207 13.306a4.228 4.228 0 0 1 0-2.613c.314-.965 1.15-1.802 2.825-3.476L6.918 3.33zm16.875 7.364c-.314-.966-1.15-1.803-2.825-3.477l-4.185-4.185C15.109 1.358 14.272.52 13.306.207a4.227 4.227 0 0 0-2.612 0c-.377.122-.735.327-1.13.628.24.02.478.057.708.132.71.231 1.217.737 2.136 1.656l6.278 6.278c.919.92 1.425 1.425 1.656 2.137.205.629.205 1.294 0 1.924-.23.711-.737 1.217-1.656 2.136l-6.278 6.278c-.919.92-1.425 1.425-2.136 1.657-.23.074-.468.112-.709.132.395.3.754.506 1.13.628.85.276 1.764.276 2.613 0 .966-.314 1.803-1.15 3.477-2.825l4.185-4.185c1.674-1.674 2.511-2.511 2.825-3.477a4.227 4.227 0 0 0 0-2.612z"/></svg>"##;
 
-/// Authentic 4-color Google Chrome ring on crisp white tile.
-const BRAND_GOOGLE_CHROME: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9.2" fill="#EA4335"/><path d="M12 12h9.2A9.2 9.2 0 0 1 7.4 20L12 12z" fill="#FBBC05"/><path d="M12 12L7.4 20A9.2 9.2 0 0 1 4.1 7.3L12 12z" fill="#34A853"/><circle cx="12" cy="12" r="4.5" fill="#FFFFFF"/><circle cx="12" cy="12" r="3.3" fill="#4285F4"/></svg>"##;
+/// Google Chrome official emblem (Simple Icons `googlechrome`, CC0-1.0)
+/// rendered in crisp `#FFFFFF` on `#4285F4` Google Blue tile.
+const BRAND_GOOGLE_CHROME: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#FFFFFF" d="M12 0C8.21 0 4.831 1.757 2.632 4.501l3.953 6.848A5.454 5.454 0 0 1 12 6.545h10.691A12 12 0 0 0 12 0zM1.931 5.47A11.943 11.943 0 0 0 0 12c0 6.012 4.42 10.991 10.189 11.864l3.953-6.847a5.45 5.45 0 0 1-6.865-2.29zm13.342 2.166a5.446 5.446 0 0 1 1.45 7.09l.002.001h-.002l-5.344 9.257c.206.01.413.016.621.016 6.627 0 12-5.373 12-12 0-1.54-.29-3.011-.818-4.364zM12 16.364a4.364 4.364 0 1 1 0-8.728 4.364 4.364 0 0 1 0 8.728Z"/></svg>"##;
 
-/// Bitwarden split shield in crisp white on `#175DDC` tile.
-const BRAND_BITWARDEN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><path d="M12 3.4L5 5.8v5.8c0 4.5 3 7.9 7 9.1 4-1.2 7-4.6 7-9.1V5.8l-7-2.4z" stroke="#FFFFFF" stroke-width="1.9" stroke-linejoin="round"/><path d="M12 4.4v15.4c3.2-1.1 5.8-4 5.8-8.1V6.6L12 4.4z" fill="#FFFFFF"/></svg>"##;
+/// Bitwarden official split shield (Simple Icons `bitwarden`, CC0-1.0)
+/// rendered in crisp `#FFFFFF` on `#175DDC` tile.
+const BRAND_BITWARDEN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#FFFFFF" d="M21.722.296A.964.964 0 0 0 21.018 0H2.982a.959.959 0 0 0-.703.296.96.96 0 0 0-.297.702v12c0 .895.174 1.783.523 2.665.349.88.783 1.66 1.3 2.345.517.68 1.132 1.346 1.848 1.993a21.807 21.807 0 0 0 1.98 1.609c.605.427 1.235.83 1.893 1.212.657.381 1.125.638 1.4.772.276.134.5.241.664.311a.916.916 0 0 0 .814 0c.168-.073.389-.177.667-.311.275-.134.743-.394 1.401-.772a25.305 25.305 0 0 0 1.894-1.212A21.891 21.891 0 0 0 18.348 20c.716-.647 1.33-1.31 1.847-1.993s.949-1.463 1.3-2.345c.35-.879.524-1.767.524-2.665V1.001a.95.95 0 0 0-.297-.705zm-2.325 12.815c0 4.344-7.397 8.087-7.397 8.087V2.57h7.397v10.54z"/></svg>"##;
 
-/// 1Password precision ring + keyhole in crisp white on `#0094F5` tile.
-const BRAND_ONEPASSWORD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8.2" stroke="#FFFFFF" stroke-width="2.1"/><circle cx="12" cy="12" r="4.6" stroke="#FFFFFF" stroke-width="1.5" stroke-opacity="0.75"/><rect x="10.7" y="8" width="2.6" height="8" rx="1.3" fill="#FFFFFF"/></svg>"##;
+/// 1Password official precision keyhole ring (Simple Icons `1password`, CC0-1.0)
+/// rendered in crisp `#FFFFFF` on `#0094F5` tile.
+const BRAND_ONEPASSWORD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#FFFFFF" d="M12 0c6.627 0 12 5.373 12 12 0 6.628-5.373 12-12 12S0 18.628 0 12C0 5.373 5.373 0 12 0m-.893 4.86c-.485 0-.727.001-.913.095a.87.87 0 0 0-.378.379c-.094.185-.095.428-.095.912v2.747c0 .12 0 .182.016.238q.02.075.065.138a1 1 0 0 0 .175.162l.695.564c.113.092.17.139.19.194a.22.22 0 0 1 0 .15c-.02.056-.077.102-.19.194l-.695.564a1 1 0 0 0-.175.162.4.4 0 0 0-.065.138 1 1 0 0 0-.016.238v6.019c0 .485 0 .728.095.913a.87.87 0 0 0 .378.378c.186.094.428.094.913.094h1.786c.485 0 .727 0 .913-.094a.87.87 0 0 0 .378-.378c.095-.185.095-.428.095-.913v-2.747c0-.12 0-.182-.016-.238a.4.4 0 0 0-.065-.138 1 1 0 0 0-.175-.162l-.695-.564c-.113-.092-.17-.138-.191-.193a.22.22 0 0 1 0-.152c.02-.055.078-.1.19-.193l.696-.564a1 1 0 0 0 .175-.162.4.4 0 0 0 .065-.138 1 1 0 0 0 .016-.238V6.246c0-.484 0-.727-.095-.912a.87.87 0 0 0-.378-.379c-.186-.094-.428-.094-.913-.094Z"/></svg>"##;
 
-/// KeePassXC key mark in crisp white on `#6CAC4D` tile.
-const BRAND_KEEPASSXC: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="8.4" r="3.4" stroke="#FFFFFF" stroke-width="2"/><path d="M12 11.8v7.6M12 15.2h2.8M12 17.8h2.2" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"/></svg>"##;
+/// KeePassXC official circular key emblem (Simple Icons `keepassxc`, CC0-1.0)
+/// rendered in crisp `#FFFFFF` on `#6CAC4D` tile.
+const BRAND_KEEPASSXC: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#FFFFFF" d="M12 0C5.378 0 0 5.378 0 12c0 6.623 5.378 12 12 12 6.623 0 12-5.377 12-12 0-6.622-5.377-12-12-12zm0 .791a11.203 11.203 0 0 1 11.209 11.21A11.202 11.202 0 0 1 12 23.208 11.203 11.203 0 0 1 .791 12 11.203 11.203 0 0 1 12.001.791zm0 1.871a9.356 9.356 0 0 0-1.705.162A1.746 1.746 0 0 0 12 4.95a1.746 1.746 0 0 0 1.706-2.126A9.342 9.342 0 0 0 12 2.662zM7.2 4a9.338 9.338 0 0 0-4.54 8 9.338 9.338 0 0 0 18.677 0 9.338 9.338 0 0 0-4.54-7.998 4.888 4.888 0 0 1-2.701 5.365l-.12 2.066 1.482 1.483-1.483 1.482.989.989-.989.988.12 1.857L12 20.328l-2.096-2.096V9.367A4.89 4.89 0 0 1 7.2 4zm3.4 6.543v6.99h.7v-6.99z"/></svg>"##;
 
-/// Apple Passwords minimalist key mark in crisp white on carbon tile.
-const BRAND_APPLE_PASSWORDS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><circle cx="8.2" cy="12" r="3.6" stroke="#FFFFFF" stroke-width="2"/><path d="M11.8 12h7.6M16.2 12v3M18.6 12v2.1" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"/></svg>"##;
+/// Apple Passwords official Apple mark (Simple Icons `apple`, CC0-1.0)
+/// rendered in crisp `#FFFFFF` on dark carbon tile.
+const BRAND_APPLE_PASSWORDS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#FFFFFF" d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></svg>"##;
 
-/// Firefox warm crescent globe in crisp white on `#FF7139` tile.
-const BRAND_FIREFOX: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8" stroke="#FFFFFF" stroke-width="2"/><path d="M14.2 6.8c2.6 1.5 3.6 5.2 2 7.8a5.4 5.4 0 0 1-7.8 1.5c1.6.1 3.1-.7 3.8-2.2.8-1.6.3-3.5-1.1-4.5 1-.7 2-.9 3.1-.6z" fill="#FFFFFF"/></svg>"##;
+/// Firefox Browser official emblem (Simple Icons `firefoxbrowser`, CC0-1.0)
+/// rendered in crisp `#FFFFFF` on `#FF7139` tile.
+const BRAND_FIREFOX: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#FFFFFF" d="M8.824 7.287c.008 0 .004 0 0 0zm-2.8-1.4c.006 0 .003 0 0 0zm16.754 2.161c-.505-1.215-1.53-2.528-2.333-2.943.654 1.283 1.033 2.57 1.177 3.53l.002.02c-1.314-3.278-3.544-4.6-5.366-7.477-.091-.147-.184-.292-.273-.446a3.545 3.545 0 01-.13-.24 2.118 2.118 0 01-.172-.46.03.03 0 00-.027-.03.038.038 0 00-.021 0l-.006.001a.037.037 0 00-.01.005L15.624 0c-2.585 1.515-3.657 4.168-3.932 5.856a6.197 6.197 0 00-2.305.587.297.297 0 00-.147.37c.057.162.24.24.396.17a5.622 5.622 0 012.008-.523l.067-.005a5.847 5.847 0 011.957.222l.095.03a5.816 5.816 0 01.616.228c.08.036.16.073.238.112l.107.055a5.835 5.835 0 01.368.211 5.953 5.953 0 012.034 2.104c-.62-.437-1.733-.868-2.803-.681 4.183 2.09 3.06 9.292-2.737 9.02a5.164 5.164 0 01-1.513-.292 4.42 4.42 0 01-.538-.232c-1.42-.735-2.593-2.121-2.74-3.806 0 0 .537-2 3.845-2 .357 0 1.38-.998 1.398-1.287-.005-.095-2.029-.9-2.817-1.677-.422-.416-.622-.616-.8-.767a3.47 3.47 0 00-.301-.227 5.388 5.388 0 01-.032-2.842c-1.195.544-2.124 1.403-2.8 2.163h-.006c-.46-.584-.428-2.51-.402-2.913-.006-.025-.343.176-.389.206-.406.29-.787.616-1.136.974-.397.403-.76.839-1.085 1.303a9.816 9.816 0 00-1.562 3.52c-.003.013-.11.487-.19 1.073-.013.09-.026.181-.037.272a7.8 7.8 0 00-.069.667l-.002.034-.023.387-.001.06C.386 18.795 5.593 24 12.016 24c5.752 0 10.527-4.176 11.463-9.661.02-.149.035-.298.052-.448.232-1.994-.025-4.09-.753-5.844z"/></svg>"##;
 
-/// 2FA Apps authenticator clock mark in carbon ink `#141416` on Signal Yellow `#F5E027` tile.
-const BRAND_TWOFA_APPS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="7.8" stroke="#141416" stroke-width="2.1"/><path d="M12 7.6V12l3.1 2" stroke="#141416" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+/// 2FA Apps authenticator starburst mark (Simple Icons `googleauthenticator`, CC0-1.0)
+/// rendered in carbon ink `#141416` on Signal Yellow `#F5E027` tile.
+const BRAND_TWOFA_APPS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#141416" d="M6.957 1.3379A2.0133 2.0133 0 0 0 6 1.6074c-.967.5583-1.2985 1.7947-.7402 2.7617L8.498 9.9785H2.0215C.9049 9.9785 0 10.8835 0 12c0 1.1166.905 2.0215 2.0215 2.0215H8.498l-3.2382 5.6094c-.5583.967-.2268 2.2034.7402 2.7617.967.5582 2.2034.2267 2.7617-.7403L12 16.045l3.2383 5.6074c.5583.967 1.7947 1.2985 2.7617.7403.967-.5583 1.2985-1.7947.7402-2.7617l-3.2382-5.6094h6.4765C23.0951 14.0215 24 13.1165 24 12c0-1.1166-.905-2.0215-2.0215-2.0215H15.502l3.2382-5.6094c.5583-.967.2268-2.2034-.7402-2.7617-.967-.5582-2.2034-.2267-2.7617.7403L12 7.955 8.7617 2.3477C8.378 1.6829 7.674 1.3193 6.957 1.3379Zm9.959 1.0058c.1932-.0127.3928.0317.5781.1387.4944.2854.6565.8866.3711 1.3809l-4.1132 7.125h8.2265c.5709 0 1.0117.4408 1.0117 1.0117s-.4408 1.0117-1.0117 1.0117H14.92l-1.168-2.0234-1.168-2.0235 3.5294-6.1113c.1783-.3089.4808-.4885.8027-.5098zm-9.9336.004c.3587-.0093.7081.166.9043.5058l3.5293 6.1113-1.168 2.0235-1.168 2.0234H2.0216c-.5709 0-1.0117-.4408-1.0117-1.0117s.4408-1.0117 1.0117-1.0117h8.2265l-4.1132-7.125c-.2854-.4943-.1233-1.0955.371-1.3809a.9891.9891 0 0 1 .4766-.1347ZM9.666 14.0215h4.668l3.5312 6.1152c.2854.4943.1233 1.0955-.371 1.3809-.4942.2852-1.0956.1231-1.381-.3711L12 14.0254l-4.1133 7.121c-.2853.4943-.8867.6564-1.3808.3712-.4944-.2854-.6565-.8866-.3711-1.3809Z"/></svg>"##;
 
-/// LastPass / Other CSV document mark in crisp white on `#D32D27` tile.
-const BRAND_LASTPASS_OTHER: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><path d="M6.4 3.8h7.4l4.2 4.2v11.6a1.4 1.4 0 0 1-1.4 1.4H6.4A1.4 1.4 0 0 1 5 19.6V5.2a1.4 1.4 0 0 1 1.4-1.4z" stroke="#FFFFFF" stroke-width="1.9" stroke-linejoin="round"/><path d="M8.5 12.6h7M8.5 16h4.6" stroke="#FFFFFF" stroke-width="1.9" stroke-linecap="round"/></svg>"##;
+/// LastPass official dots-and-cursor emblem (Simple Icons `lastpass`, CC0-1.0)
+/// rendered in crisp `#FFFFFF` on `#D32D27` tile.
+const BRAND_LASTPASS_OTHER: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#FFFFFF" d="M22.629,6.857c0-0.379,0.304-0.686,0.686-0.686C23.693,6.171,24,6.483,24,6.857 v10.286c0,0.379-0.304,0.686-0.686,0.686c-0.379,0-0.686-0.312-0.686-0.686V6.857z M2.057,10.286c1.136,0,2.057,0.921,2.057,2.057 S3.193,14.4,2.057,14.4S0,13.479,0,12.343S0.921,10.286,2.057,10.286z M9.6,10.286c1.136,0,2.057,0.921,2.057,2.057 S10.736,14.4,9.6,14.4s-2.057-0.921-2.057-2.057S8.464,10.286,9.6,10.286z M17.143,10.286c1.136,0,2.057,0.921,2.057,2.057 S18.279,14.4,17.143,14.4s-2.057-0.921-2.057-2.057S16.007,10.286,17.143,10.286z"/></svg>"##;
 
-// Sync Provider Brand Marks (all rendered cleanly in crisp white on their brand-colored tiles)
+// Sync Provider Brand Marks (all rendered cleanly in crisp #FFFFFF on their brand-colored tiles)
 
-/// Cloudflare R2 stylized cloud mark on `#F38020` Cloudflare orange tile.
-const BRAND_CLOUDFLARE_R2: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><path d="M6.6 17h10.8a3.4 3.4 0 0 0 .5-6.8A5.2 5.2 0 0 0 7.7 8.4a3.8 3.8 0 0 0-1.1 8.6z" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M9.6 13.4h4.8" stroke="#FFFFFF" stroke-width="1.9" stroke-linecap="round"/></svg>"##;
+/// Cloudflare official cloud emblem (Simple Icons `cloudflare`, CC0-1.0)
+/// rendered on `#F38020` Cloudflare orange tile.
+const BRAND_CLOUDFLARE_R2: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#FFFFFF" d="M16.5088 16.8447c.1475-.5068.0908-.9707-.1553-1.3154-.2246-.3164-.6045-.499-1.0615-.5205l-8.6592-.1123a.1559.1559 0 0 1-.1333-.0713c-.0283-.042-.0351-.0986-.021-.1553.0278-.084.1123-.1484.2036-.1562l8.7359-.1123c1.0351-.0489 2.1601-.8868 2.5537-1.9136l.499-1.3013c.0215-.0561.0293-.1128.0147-.168-.5625-2.5463-2.835-4.4453-5.5499-4.4453-2.5039 0-4.6284 1.6177-5.3876 3.8614-.4927-.3658-1.1187-.5625-1.794-.499-1.2026.119-2.1665 1.083-2.2861 2.2856-.0283.31-.0069.6128.0635.894C1.5683 13.171 0 14.7754 0 16.752c0 .1748.0142.3515.0352.5273.0141.083.0844.1475.1689.1475h15.9814c.0909 0 .1758-.0645.2032-.1553l.12-.4268zm2.7568-5.5634c-.0771 0-.1611 0-.2383.0112-.0566 0-.1054.0415-.127.0976l-.3378 1.1744c-.1475.5068-.0918.9707.1543 1.3164.2256.3164.6055.498 1.0625.5195l1.8437.1133c.0557 0 .1055.0263.1329.0703.0283.043.0351.1074.0214.1562-.0283.084-.1132.1485-.204.1553l-1.921.1123c-1.041.0488-2.1582.8867-2.5527 1.914l-.1406.3585c-.0283.0713.0215.1416.0986.1416h6.5977c.0771 0 .1474-.0489.169-.126.1122-.4082.1757-.837.1757-1.2803 0-2.6025-2.125-4.727-4.7344-4.727"/></svg>"##;
 
-/// AWS S3 storage bucket / isometric cube mark on `#FF9900` AWS amber tile.
-const BRAND_AWS_S3: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><path d="M12 3.8L19 7.8v8.4l-7 4-7-4V7.8l7-4z" stroke="#FFFFFF" stroke-width="1.9" stroke-linejoin="round"/><path d="M12 12l7-4.2M12 12L5 7.8M12 12v8.2" stroke="#FFFFFF" stroke-width="1.7" stroke-linejoin="round"/></svg>"##;
+/// Amazon S3 official bucket emblem (Simple Icons v13.0.0 `amazons3`, CC0-1.0)
+/// rendered on `#FF9900` AWS amber tile.
+const BRAND_AWS_S3: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#FFFFFF" d="M20.913 13.147l.12-.895c.947.576 1.258.922 1.354 1.071-.16.031-.562.046-1.474-.176zm-2.174 7.988a.547.547 0 0 0-.005.073c0 .084-.207.405-1.124.768a10.28 10.28 0 0 1-1.438.432c-1.405.325-3.128.504-4.853.504-4.612 0-7.412-1.184-7.412-1.704a.547.547 0 0 0-.005-.073L1.81 5.602c.135.078.28.154.432.227.042.02.086.038.128.057.134.062.272.122.417.18l.179.069c.154.058.314.114.478.168.043.013.084.029.13.043.207.065.423.127.646.187l.176.044c.175.044.353.087.534.127a23.414 23.414 0 0 0 .843.17l.121.023c.252.045.508.085.768.122.071.011.144.02.216.03.2.027.4.053.604.077l.24.027c.245.026.49.05.74.07l.081.009c.275.022.552.04.83.056l.233.012c.21.01.422.018.633.025a33.088 33.088 0 0 0 2.795-.026l.232-.011c.278-.016.555-.034.83-.056l.08-.008c.25-.02.497-.045.742-.072l.238-.026c.205-.024.408-.05.609-.077.07-.01.141-.019.211-.03.261-.037.519-.078.772-.122l.111-.02c.215-.04.427-.082.634-.125l.212-.047c.186-.041.368-.085.546-.13l.166-.042c.225-.06.444-.122.654-.189.04-.012.077-.026.115-.038a10.6 10.6 0 0 0 .493-.173c.058-.021.114-.044.17-.066.15-.06.293-.12.43-.185.038-.017.079-.034.116-.052.153-.073.3-.15.436-.228l-.976 7.245c-2.488-.78-5.805-2.292-7.311-3a1.09 1.09 0 0 0-1.088-1.085c-.6 0-1.088.489-1.088 1.088 0 .6.488 1.089 1.088 1.089.196 0 .378-.056.537-.148 1.72.812 5.144 2.367 7.715 3.15zm-7.42-20.047c5.677 0 9.676 1.759 9.75 2.736l-.014.113c-.01.033-.031.067-.048.101-.015.028-.026.057-.047.087-.024.033-.058.068-.09.102-.028.03-.051.06-.084.09-.038.035-.087.07-.133.105-.04.03-.074.06-.119.091-.053.036-.116.071-.177.107-.05.03-.095.06-.15.09-.068.036-.147.073-.222.11-.059.028-.114.057-.177.085-.084.038-.177.074-.268.111-.068.027-.13.054-.203.082-.097.036-.205.072-.31.107-.075.026-.148.053-.228.079-.111.035-.233.069-.35.103-.085.024-.165.05-.253.073-.124.034-.258.065-.389.098-.093.022-.181.046-.278.068-.139.032-.287.061-.433.091-.098.02-.191.041-.293.06-.155.03-.32.057-.482.084-.1.018-.198.036-.302.052-.166.026-.342.048-.515.072-.11.014-.213.03-.325.044-.181.023-.372.041-.56.06-.11.012-.218.025-.332.036-.188.016-.386.029-.58.043-.122.009-.24.02-.364.028-.207.012-.422.02-.635.028-.12.005-.234.012-.354.016a35.605 35.605 0 0 1-2.069 0c-.12-.004-.234-.011-.352-.016-.214-.008-.43-.016-.637-.028-.122-.008-.238-.02-.36-.027-.195-.015-.394-.028-.584-.044-.11-.01-.215-.024-.324-.035-.19-.02-.384-.038-.568-.06l-.315-.044c-.176-.024-.355-.046-.525-.073-.1-.015-.192-.033-.29-.05-.167-.028-.335-.055-.494-.086-.096-.018-.183-.038-.276-.056-.151-.032-.305-.062-.45-.095-.09-.02-.173-.043-.26-.064-.138-.034-.277-.067-.407-.102-.082-.022-.157-.046-.235-.069a11.75 11.75 0 0 1-.368-.108c-.075-.024-.141-.049-.213-.073-.11-.037-.223-.075-.325-.113-.067-.025-.125-.051-.188-.077-.096-.038-.195-.076-.282-.115-.06-.027-.11-.054-.166-.08-.08-.039-.162-.077-.233-.116-.052-.028-.094-.055-.142-.084-.063-.038-.13-.075-.185-.113-.043-.029-.075-.058-.113-.086-.048-.037-.098-.073-.139-.11-.032-.029-.054-.057-.08-.087-.033-.035-.069-.07-.093-.104-.02-.03-.031-.058-.046-.086-.018-.035-.039-.068-.049-.102l-.015-.113c.076-.977 4.074-2.736 9.748-2.736zm12.182 12.124c-.118-.628-.84-1.291-2.31-2.128l.963-7.16a.531.531 0 0 0 .005-.073C22.16 1.581 16.447 0 11.32 0 6.194 0 .482 1.581.482 3.851a.58.58 0 0 0 .005.072L2.819 21.25c.071 2.002 5.236 2.75 8.5 2.75 1.805 0 3.615-.188 5.098-.531.598-.138 1.133-.3 1.592-.48 1.18-.467 1.789-1.053 1.813-1.739l.945-7.018c.557.131 1.016.197 1.389.197.54 0 .902-.137 1.134-.413a.956.956 0 0 0 .21-.804Z"/></svg>"##;
 
-/// Backblaze B2 stylized flame mark on `#E21E29` Backblaze crimson tile.
-const BRAND_BACKBLAZE_B2: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><path d="M12.4 3.6c.4 3.1-1.9 4.7-1.9 7.2 0 1.3.9 2.2 2 2.2 1.2 0 2.1-1.1 2.1-2.6 2.2 1.5 3.4 3.6 3.4 5.8a6 6 0 0 1-12 0c0-3.2 2.2-5.7 4-8.4.8-1.2 1.6-2.5 2.4-4.2z" stroke="#FFFFFF" stroke-width="1.9" stroke-linejoin="round"/></svg>"##;
+/// Backblaze official flame emblem (Simple Icons `backblaze`, CC0-1.0)
+/// rendered on `#E21E29` Backblaze crimson tile.
+const BRAND_BACKBLAZE_B2: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#FFFFFF" d="M9.3108.0003c.6527 1.3502 1.5666 4.0812-1.3887 7.1738-1.8096 1.8796-3.078 3.8487-2.3496 6.0644.3642 1.1037 1.1864 2.5079 2.8867 2.7852.6107.1008 1.3425-.0006 1.7403-.1406 2.4538-.8544 2.098-3.4138 1.5546-5.0469-.07-.2129-.1915-.7333-.2363-.9238-.3726-1.6023.776-2.6562 1.129-3.8047.028-.0925.0534-.1819.0702-.2715.042-.21.067-.423.0781-.6387 0-1.8264-.9882-2.6303-1.7754-3.5996C10.1794.5643 9.3107.0003 9.3107.0003Zm6.2754 6.0175s-.709.3366-1.2188.8829c-.4454.4818-.8635.8789-1.2949 1.8593-.028.14-.0518.2863-.0742.4375-.2325 1.6416 1.1473 3.1446.7187 5.1895-.112.535-.3554.7123-.7812 1.6367-.5098 1.1065-.383 2.588.3594 3.5293.6723.8488 1.879 1.2321 3.0527.9492 2.1065-.5042 3.0646-2.2822 2.8965-4.2851-.1317-1.58-.8154-2.7536-2.754-4.961-.9607-1.0925-1.6072-2.409-1.5624-3.4062.1373-1.2074.6582-1.832.6582-1.832zM4.8928 15.1936c-.0222.0145-.0439.0614-.0586.1602a.0469.0469 0 0 1-.0059.0195v.01c-.1148.5406-.1649 1.823.1153 2.9687.353 1.4427 1.4175 3.902 4.412 5.129 2.5184 1.0336 5.718.5411 7.8497-1.627.5294-.5435.408-.4897-.4883-.2012v-.002c-1.1121.3558-3.5182.5463-4.7676-1-1.5239-1.8852-.4302-3.3633-1.3574-3.1504-3.6164.8348-5.2667-1.4657-5.5469-2.1016-.0023-.002-.0857-.2487-.1523-.205z"/></svg>"##;
 
-/// MinIO / S3-Compatible server mark on `#C72E49` tile.
-const BRAND_MINIO_S3: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><rect x="4" y="4.5" width="16" height="6" rx="1.6" stroke="#FFFFFF" stroke-width="1.9"/><rect x="4" y="13.5" width="16" height="6" rx="1.6" stroke="#FFFFFF" stroke-width="1.9"/><circle cx="7.5" cy="7.5" r="1" fill="#FFFFFF"/><circle cx="7.5" cy="16.5" r="1" fill="#FFFFFF"/></svg>"##;
+/// MinIO official bird emblem (Simple Icons `minio`, CC0-1.0)
+/// rendered on `#C72E49` MinIO crimson tile.
+const BRAND_MINIO_S3: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#FFFFFF" d="M13.2072.006c-.6216-.0478-1.2.1943-1.6211.582a2.15 2.15 0 0 0-.0938 3.0352l3.4082 3.5507a3.042 3.042 0 0 1-.664 4.6875l-.463.2383V7.2853a15.4198 15.4198 0 0 0-8.0174 10.4862v.0176l6.5487-3.3281v7.621L13.7794 24V13.6817l.8965-.4629a4.4432 4.4432 0 0 0 1.2207-7.0292l-3.371-3.5254a.7489.7489 0 0 1 .037-1.0547.7522.7522 0 0 1 1.0567.0371l.4668.4863-.006.0059 4.0704 4.2441a.0566.0566 0 0 0 .082 0 .06.06 0 0 0 0-.0703l-3.1406-5.1425-.1484.1425.1484-.1445C14.4945.3926 13.8287.0538 13.2072.006Zm-.9024 9.8652v2.9941l-4.1523 2.1484a13.9787 13.9787 0 0 1 2.7676-3.9277 14.1784 14.1784 0 0 1 1.3847-1.2148z"/></svg>"##;
 
-/// Nextcloud iconic triple-ring mark on `#0082C9` Nextcloud blue tile.
-const BRAND_NEXTCLOUD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="3.4" stroke="#FFFFFF" stroke-width="2"/><circle cx="6.2" cy="12" r="2.2" stroke="#FFFFFF" stroke-width="1.9"/><circle cx="17.8" cy="12" r="2.2" stroke="#FFFFFF" stroke-width="1.9"/></svg>"##;
+/// Nextcloud official triple-ring emblem (Simple Icons `nextcloud`, CC0-1.0)
+/// rendered on `#0082C9` Nextcloud blue tile.
+const BRAND_NEXTCLOUD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#FFFFFF" d="M12.018 6.537c-2.5 0-4.6 1.712-5.241 4.015-.56-1.232-1.793-2.105-3.225-2.105A3.569 3.569 0 0 0 0 12a3.569 3.569 0 0 0 3.552 3.553c1.432 0 2.664-.874 3.224-2.106.641 2.304 2.742 4.016 5.242 4.016 2.487 0 4.576-1.693 5.231-3.977.569 1.21 1.783 2.067 3.198 2.067A3.568 3.568 0 0 0 24 12a3.569 3.569 0 0 0-3.553-3.553c-1.416 0-2.63.858-3.199 2.067-.654-2.284-2.743-3.978-5.23-3.977zm0 2.085c1.878 0 3.378 1.5 3.378 3.378 0 1.878-1.5 3.378-3.378 3.378A3.362 3.362 0 0 1 8.641 12c0-1.878 1.5-3.378 3.377-3.378zm-8.466 1.91c.822 0 1.467.645 1.467 1.468s-.644 1.467-1.467 1.468A1.452 1.452 0 0 1 2.085 12c0-.823.644-1.467 1.467-1.467zm16.895 0c.823 0 1.468.645 1.468 1.468s-.645 1.468-1.468 1.468A1.452 1.452 0 0 1 18.98 12c0-.823.644-1.467 1.467-1.467z"/></svg>"##;
 
 /// Generic WebDAV server/cloud mark on `#3B82A6` steel blue tile.
 const BRAND_GENERIC_WEBDAV: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="7.5" stroke="#FFFFFF" stroke-width="1.9"/><path d="M4.5 12h15M12 4.5c2 2 3.1 4.7 3.1 7.5s-1.1 5.5-3.1 7.5c-2-2-3.1-4.7-3.1-7.5S10 6.5 12 4.5z" stroke="#FFFFFF" stroke-width="1.7"/></svg>"##;
 
-/// Google Drive / Cloud Folder stylized triangle-prism mark on `#1A73E8` blue tile.
-const BRAND_GOOGLE_DRIVE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><path d="M9.4 5h5.2l5 8.6-2.6 4.4H7l-2.6-4.4L9.4 5z" stroke="#FFFFFF" stroke-width="1.9" stroke-linejoin="round"/><path d="M9.4 5l5.2 9M4.4 13.6h15.2M14.6 5L9.4 14" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round"/></svg>"##;
+/// Google Drive official triangle-ribbon emblem (Simple Icons `googledrive`, CC0-1.0)
+/// rendered on `#1FA463` Google Drive green tile.
+const BRAND_GOOGLE_DRIVE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#FFFFFF" d="M12.01 1.485c-2.082 0-3.754.02-3.743.047.01.02 1.708 3.001 3.774 6.62l3.76 6.574h3.76c2.081 0 3.753-.02 3.742-.047-.005-.02-1.708-3.001-3.775-6.62l-3.76-6.574zm-4.76 1.73a789.828 789.861 0 0 0-3.63 6.319L0 15.868l1.89 3.298 1.885 3.297 3.62-6.335 3.618-6.33-1.88-3.287C8.1 4.704 7.255 3.22 7.25 3.214zm2.259 12.653-.203.348c-.114.198-.96 1.672-1.88 3.287a423.93 423.948 0 0 1-1.698 2.97c-.01.026 3.24.042 7.222.042h7.244l1.796-3.157c.992-1.734 1.85-3.23 1.906-3.323l.104-.167h-7.249z"/></svg>"##;
 
-/// Syncthing / Synced Folder connected-nodes ring mark on `#0891B2` teal tile.
-const BRAND_SYNCTHING: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="7.5" stroke="#FFFFFF" stroke-width="1.9"/><circle cx="12" cy="12" r="1.8" fill="#FFFFFF"/><circle cx="17.2" cy="8.5" r="1.5" fill="#FFFFFF"/><circle cx="7.4" cy="15.2" r="1.5" fill="#FFFFFF"/><path d="M12 12l5.2-3.5M12 12l-4.6 3.2" stroke="#FFFFFF" stroke-width="1.7"/></svg>"##;
+/// Syncthing official connected-nodes ring emblem (Simple Icons `syncthing`, CC0-1.0)
+/// rendered on `#0891B2` teal tile.
+const BRAND_SYNCTHING: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#FFFFFF" d="M12 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0zm0 2.412c3.115 0 5.885 1.5 7.629 3.815a1.834 1.834 0 0 1 1.564 3.162c.23.818.354 1.68.354 2.57a9.504 9.504 0 0 1-2.166 6.05c.128.281.189.595.162.92a1.854 1.854 0 0 1-2.004 1.678 1.86 1.86 0 0 1-.877-.322A9.486 9.486 0 0 1 12 21.505c-3.84 0-7.154-2.277-8.668-5.552-.3-.01-.601-.092-.879-.254-.858-.51-1.144-1.634-.633-2.513.164-.276.39-.493.653-.643a9.62 9.62 0 0 1-.02-.584c0-5.265 4.282-9.547 9.547-9.547zm0 1.227a8.311 8.311 0 0 0-8.31 8.683c.22.036.439.111.644.23.323.2.564.484.713.805l6.984-.644a1.78 1.78 0 0 1 .787-1.08c.288-.19.612-.286.936-.295.34-.01.68.08.978.254l3.51-2.914a1.82 1.82 0 0 1 .317-1.84A8.3 8.3 0 0 0 12 3.638zm7.027 5.98-3.502 2.91a1.829 1.829 0 0 1-.23 1.719l1.904 2.744c.212-.06.436-.085.668-.066.238.024.46.092.66.193a8.285 8.285 0 0 0 1.793-5.16 8.38 8.38 0 0 0-.265-2.092 1.835 1.835 0 0 1-1.028-.248zm-6.886 4.315-6.975.644a1.8 1.8 0 0 1-.66 1.004A8.312 8.312 0 0 0 12 20.279a8.294 8.294 0 0 0 3.938-.986 1.845 1.845 0 0 1-.075-.69c.028-.341.148-.65.332-.908L14.29 14.95a1.839 1.839 0 0 1-2.148-1.015z"/></svg>"##;
 
 /// USB Pendrive Mirror mark on matte carbon `#27272C` tile.
 const BRAND_USB_DRIVE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><rect x="6.5" y="8" width="11" height="11.5" rx="2.2" stroke="#FFFFFF" stroke-width="1.9"/><path d="M8.8 8V4.2h6.4V8M10.6 6h.2M13.4 6h.2" stroke="#FFFFFF" stroke-width="1.9" stroke-linecap="round"/></svg>"##;
@@ -321,7 +340,7 @@ impl BrandMark {
     pub fn tile_bg_hex(self, mode: ThemeMode) -> &'static str {
         match self {
             BrandMark::ProtonPass => "#6D4AFF",
-            BrandMark::GoogleChrome => "#FFFFFF",
+            BrandMark::GoogleChrome => "#4285F4",
             BrandMark::Bitwarden => "#175DDC",
             BrandMark::OnePassword => "#0094F5",
             BrandMark::KeePassXc => "#6CAC4D",
@@ -338,7 +357,7 @@ impl BrandMark {
             BrandMark::MinioS3 => "#C72E49",
             BrandMark::NextcloudWebDav => "#0082C9",
             BrandMark::GenericWebDav => "#3B82A6",
-            BrandMark::GoogleDriveFolder => "#1A73E8",
+            BrandMark::GoogleDriveFolder => "#1FA463",
             BrandMark::SyncthingFolder => "#0891B2",
             BrandMark::UsbDrive => "#27272C",
             BrandMark::LocalFolder => "#4B5563",
@@ -346,10 +365,7 @@ impl BrandMark {
     }
 
     pub fn needs_subtle_border(self) -> bool {
-        matches!(
-            self,
-            BrandMark::GoogleChrome | BrandMark::ApplePasswords | BrandMark::UsbDrive
-        )
+        matches!(self, BrandMark::ApplePasswords | BrandMark::UsbDrive)
     }
 }
 
@@ -376,7 +392,8 @@ pub fn brand_tile<'a, M: 'a>(mark: BrandMark, mode: ThemeMode, tile_size: f32) -
     } else {
         with_alpha(bg, 0.0)
     };
-    let icon_size = (tile_size * 0.60).round().max(14.0);
+    // 18x18 centered inside 32x32 tile (~7px breathing room on each edge)
+    let icon_size = (tile_size * 0.5625).round().max(14.0);
     let handle = svg::Handle::from_memory(mark.svg_bytes());
     let mark_svg = svg(handle)
         .width(Length::Fixed(icon_size))
@@ -519,6 +536,161 @@ mod tests {
             assert!(
                 !text.contains("currentColor"),
                 "SVG {name} must not use currentColor (can render invisible in usvg/tiny-skia)"
+            );
+        }
+    }
+
+    /// Real `iced_tiny_skia` (`usvg`/`resvg` + `tiny-skia`) pixel rasterization test proving
+    /// every single embedded UI & Brand SVG parses without error and paints visible pixels!
+    #[test]
+    fn test_all_embedded_svgs_rasterize_cleanly_in_iced_tiny_skia() {
+        use iced::advanced::Renderer as _;
+        use iced::advanced::layout::Limits;
+        use iced::advanced::renderer as adv_renderer;
+        use iced::advanced::widget::Tree;
+        use iced::{Pixels, Rectangle, Size, mouse};
+
+        let size = 32u32;
+        let logical_size = Size::new(size as f32, size as f32);
+        let viewport_rect = Rectangle::with_size(logical_size);
+        let viewport = iced::advanced::graphics::Viewport::with_physical_size(
+            Size::new(size, size),
+            1.0,
+        );
+        let bg = Color::from_rgb8(0x18, 0x18, 0x1B);
+        let theme = Theme::Dark;
+
+        // 1. Every raw SVG asset (all 35 UI icons + all 19 brand marks)
+        for (name, bytes) in all_svg_assets() {
+            let mut renderer = iced::Renderer::new(crate::theme::FONT_SANS, Pixels(16.0));
+            let mut pixmap = tiny_skia::Pixmap::new(size, size).expect("pixmap");
+            let mut clip_mask = tiny_skia::Mask::new(size, size).expect("mask");
+
+            let elem: Element<'_, ()> = svg(svg::Handle::from_memory(bytes))
+                .width(Length::Fixed(24.0))
+                .height(Length::Fixed(24.0))
+                .style(|_t: &Theme, _s| svg::Style { color: None })
+                .into();
+            let mut tree = Tree::new(elem.as_widget());
+            let node = elem.as_widget().layout(
+                &mut tree,
+                &renderer,
+                &Limits::new(Size::ZERO, logical_size),
+            );
+            let layout = iced::advanced::Layout::new(&node);
+            renderer.clear();
+            elem.as_widget().draw(
+                &tree,
+                &mut renderer,
+                &theme,
+                &adv_renderer::Style {
+                    text_color: Color::WHITE,
+                },
+                layout,
+                mouse::Cursor::Unavailable,
+                &viewport_rect,
+            );
+
+            let mut pixels = pixmap.as_mut();
+            renderer.draw::<&str>(
+                &mut pixels,
+                &mut clip_mask,
+                &viewport,
+                &[viewport_rect],
+                bg,
+                &[],
+            );
+
+            let non_bg_pixels = pixmap
+                .pixels()
+                .iter()
+                .filter(|px| px.red() != 0x18 || px.green() != 0x18 || px.blue() != 0x1B)
+                .count();
+            assert!(
+                non_bg_pixels >= 12,
+                "SVG '{name}' failed to rasterize visible pixels in usvg/resvg/tiny-skia (only {non_bg_pixels} non-bg pixels)"
+            );
+        }
+
+        // 2. Every BrandMark rendered inside its 32x32 rounded brand_tile has both tile fill AND distinct foreground glyph pixels
+        let all_brands = [
+            BrandMark::ProtonPass,
+            BrandMark::GoogleChrome,
+            BrandMark::Bitwarden,
+            BrandMark::OnePassword,
+            BrandMark::KeePassXc,
+            BrandMark::ApplePasswords,
+            BrandMark::Firefox,
+            BrandMark::TwoFaApps,
+            BrandMark::LastPassOther,
+            BrandMark::CloudflareR2,
+            BrandMark::AwsS3,
+            BrandMark::BackblazeB2,
+            BrandMark::MinioS3,
+            BrandMark::NextcloudWebDav,
+            BrandMark::GenericWebDav,
+            BrandMark::GoogleDriveFolder,
+            BrandMark::SyncthingFolder,
+            BrandMark::UsbDrive,
+            BrandMark::LocalFolder,
+        ];
+        for mark in all_brands {
+            let mut renderer = iced::Renderer::new(crate::theme::FONT_SANS, Pixels(16.0));
+            let mut pixmap = tiny_skia::Pixmap::new(size, size).expect("pixmap");
+            let mut clip_mask = tiny_skia::Mask::new(size, size).expect("mask");
+
+            let elem: Element<'_, ()> = brand_tile(mark, ThemeMode::Dark, 32.0);
+            let mut tree = Tree::new(elem.as_widget());
+            let node = elem.as_widget().layout(
+                &mut tree,
+                &renderer,
+                &Limits::new(Size::ZERO, logical_size),
+            );
+            let layout = iced::advanced::Layout::new(&node);
+            renderer.clear();
+            elem.as_widget().draw(
+                &tree,
+                &mut renderer,
+                &theme,
+                &adv_renderer::Style {
+                    text_color: Color::WHITE,
+                },
+                layout,
+                mouse::Cursor::Unavailable,
+                &viewport_rect,
+            );
+
+            let mut pixels = pixmap.as_mut();
+            renderer.draw::<&str>(
+                &mut pixels,
+                &mut clip_mask,
+                &viewport,
+                &[viewport_rect],
+                bg,
+                &[],
+            );
+
+            let tile_color = hex_color(mark.tile_bg_hex(ThemeMode::Dark));
+            let tr = (tile_color.r * 255.0).round() as i16;
+            let tg = (tile_color.g * 255.0).round() as i16;
+            let tb = (tile_color.b * 255.0).round() as i16;
+
+            // Count center-region pixels that strongly contrast with the tile background (the rendered glyph)
+            let mut glyph_pixels = 0usize;
+            for y in 6..26 {
+                for x in 6..26 {
+                    let px = pixmap.pixel(x, y).unwrap();
+                    let diff = (px.red() as i16 - tr).abs()
+                        + (px.green() as i16 - tg).abs()
+                        + (px.blue() as i16 - tb).abs();
+                    if diff > 80 {
+                        glyph_pixels += 1;
+                    }
+                }
+            }
+            assert!(
+                glyph_pixels >= 20,
+                "BrandMark::{mark:?} tile rendered without visible foreground icon pixels (got {glyph_pixels})"
             );
         }
     }
