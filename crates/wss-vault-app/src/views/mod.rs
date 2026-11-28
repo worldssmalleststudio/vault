@@ -23,7 +23,7 @@ use crate::app::{Message, ToastState};
 use crate::icons::{UiIcon, ui_icon};
 use crate::theme::{
     BRAND_M2_SVG_BYTES, FONT_MEDIUM, FONT_MONO, FONT_SEMIBOLD, ThemeMode, ToastTone,
-    badge_container, ghost_button, monogram_container, secondary_button, text_input_style,
+    badge_container, ghost_button, inline_action_button, monogram_container, text_input_style,
     toast_container, with_alpha,
 };
 
@@ -216,6 +216,7 @@ pub fn redraw_guarded<'a, M: 'a>(
 struct ClippedTextInput<'a, M> {
     inner: TextInput<'a, M, Theme, iced::Renderer>,
     mode: ThemeMode,
+    bare: bool,
 }
 
 impl<'a, M: Clone + 'a> Widget<M, Theme, iced::Renderer> for ClippedTextInput<'a, M> {
@@ -328,26 +329,33 @@ impl<'a, M: Clone + 'a> Widget<M, Theme, iced::Renderer> for ClippedTextInput<'a
         } else {
             text_input::Status::Active
         };
-        let ti_style = text_input_style(self.mode)(theme, status);
+        let (border_w, inset_y) = if self.bare {
+            (0.0f32, 0.0f32)
+        } else {
+            let ti_style = text_input_style(self.mode)(theme, status);
+            if bounds.width.is_normal()
+                && bounds.height.is_normal()
+                && bounds.width > 0.0
+                && bounds.height > 0.0
+            {
+                renderer.fill_quad(
+                    Quad {
+                        bounds,
+                        border: ti_style.border,
+                        shadow: Shadow::default(),
+                    },
+                    ti_style.background,
+                );
+            }
+            (
+                ti_style.border.width,
+                (ti_style.border.width + 1.0).min(bounds.height / 2.0),
+            )
+        };
 
-        if bounds.width.is_normal()
-            && bounds.height.is_normal()
-            && bounds.width > 0.0
-            && bounds.height > 0.0
-        {
-            renderer.fill_quad(
-                Quad {
-                    bounds,
-                    border: ti_style.border,
-                    shadow: Shadow::default(),
-                },
-                ti_style.background,
-            );
-        }
-
-        let inset_y = (ti_style.border.width + 1.0).min(bounds.height / 2.0);
-        let min_x = bounds.x + ti_style.border.width + 1.0;
-        let max_x = (bounds.x + bounds.width - ti_style.border.width - 1.0).max(min_x);
+        let pad_x = if self.bare { 0.0 } else { border_w + 1.0 };
+        let min_x = bounds.x + pad_x;
+        let max_x = (bounds.x + bounds.width - pad_x).max(min_x);
         let clip_left = text_bounds.x.floor().clamp(min_x, max_x);
         let clip_right = (text_bounds.x + text_bounds.width)
             .ceil()
@@ -393,7 +401,24 @@ pub fn clipped_input<'a, M: Clone + 'a>(
     mode: ThemeMode,
     input: TextInput<'a, M, Theme, iced::Renderer>,
 ) -> Element<'a, M> {
-    Element::new(ClippedTextInput { inner: input, mode })
+    Element::new(ClippedTextInput {
+        inner: input,
+        mode,
+        bare: false,
+    })
+}
+
+/// Wraps a borderless bare `text_input` inside a grouped hairline card so long horizontal
+/// text still clips cleanly within its bounds under `iced_tiny_skia`.
+pub fn clipped_bare_input<'a, M: Clone + 'a>(
+    mode: ThemeMode,
+    input: TextInput<'a, M, Theme, iced::Renderer>,
+) -> Element<'a, M> {
+    Element::new(ClippedTextInput {
+        inner: input,
+        mode,
+        bare: true,
+    })
 }
 
 pub fn brand_svg<'a>(size: f32) -> Element<'a, Message> {
@@ -521,11 +546,11 @@ pub fn copyable_field_row<'a>(
 
     let val_text = if monospace {
         text(display_val)
-            .size(13)
+            .size(13.5)
             .font(FONT_MONO)
             .color(p.ink_primary())
     } else {
-        text(display_val).size(13).color(p.ink_primary())
+        text(display_val).size(13.5).color(p.ink_primary())
     };
 
     let mut actions = row![].spacing(6).align_y(Alignment::Center);
@@ -536,21 +561,21 @@ pub fn copyable_field_row<'a>(
             button(
                 row![
                     ui_icon(eye_ico, 12.0, p.ink_secondary()),
-                    text(if revealed { "Hide" } else { "Show" }).size(11),
+                    text(if revealed { "Hide" } else { "Show" }).size(11).font(FONT_MEDIUM),
                 ]
                 .spacing(4)
                 .align_y(Alignment::Center),
             )
-            .padding([4, 8])
-            .style(ghost_button(mode))
+            .padding([5, 9])
+            .style(inline_action_button(mode))
             .on_press(Message::ToggleRevealField(key.to_string())),
         );
     }
 
     actions = actions.push(
         button(text("Copy").size(11).font(FONT_MEDIUM))
-            .padding([4, 10])
-            .style(secondary_button(mode))
+            .padding([5, 9])
+            .style(inline_action_button(mode))
             .on_press(Message::CopySecret {
                 label: label.to_string(),
                 value: value.to_string(),

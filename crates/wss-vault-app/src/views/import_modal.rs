@@ -1,7 +1,7 @@
 use iced::widget::{
     Space, button, column, container, horizontal_rule, row, scrollable, text, text_input,
 };
-use iced::{Alignment, Element, Length};
+use iced::{Alignment, Element, Length, Padding};
 
 use wss_vault_core::vault::import::{DuplicatePolicy, ImportFormat};
 
@@ -133,9 +133,14 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     let centered = container(page).width(Length::Fill).align_x(Alignment::Center);
 
     container(
-        scrollable(centered.padding([24, 30]))
-            .height(Length::Fill)
-            .style(scrollable_style(mode)),
+        scrollable(centered.padding(Padding {
+            top: 20.0,
+            right: 32.0,
+            bottom: 26.0,
+            left: 26.0,
+        }))
+        .height(Length::Fill)
+        .style(scrollable_style(mode)),
     )
     .width(Length::Fill)
     .height(Length::Fill)
@@ -266,7 +271,7 @@ fn view_step_pick(app: &WssVaultApp, mode: ThemeMode) -> Element<'_, Message> {
                         .width(Length::Fill),
                     ),
                     button(text("Choose File…").size(12).font(FONT_MEDIUM))
-                        .padding([9, 14])
+                        .padding([7, 12])
                         .style(secondary_button(mode))
                         .on_press(Message::UniversalImportPickFile),
                 ]
@@ -318,7 +323,7 @@ fn view_step_pick(app: &WssVaultApp, mode: ThemeMode) -> Element<'_, Message> {
                         .color(p.ink_muted())
                         .width(Length::Fill),
                     button(text(cta_label).size(12).font(FONT_SEMIBOLD))
-                        .padding([9, 16])
+                        .padding([7, 14])
                         .style(primary_button(mode))
                         .on_press(Message::UniversalImportRunPreview),
                 ]
@@ -356,7 +361,7 @@ fn view_step_pick(app: &WssVaultApp, mode: ThemeMode) -> Element<'_, Message> {
                         .color(p.ink_muted())
                         .width(Length::Fill),
                     button(text("Preview Import").size(12).font(FONT_SEMIBOLD))
-                        .padding([9, 16])
+                        .padding([7, 14])
                         .style(primary_button(mode))
                         .on_press(Message::UniversalImportRunPreview),
                 ]
@@ -627,7 +632,7 @@ fn view_step_preview(app: &WssVaultApp, mode: ThemeMode) -> Element<'_, Message>
                     .color(p.ink_muted())
                     .width(Length::Fill),
                 button(text(cta_label).size(12).font(FONT_SEMIBOLD))
-                    .padding([9, 18])
+                    .padding([7, 15])
                     .style(primary_button(mode))
                     .on_press(Message::UniversalImportApply),
             ]

@@ -1,7 +1,7 @@
 use iced::widget::{
     Space, button, checkbox, column, container, horizontal_rule, row, scrollable, text, text_input,
 };
-use iced::{Alignment, Element, Length};
+use iced::{Alignment, Element, Length, Padding};
 
 use wss_vault_core::sync::config::{SyncBrand, SyncDestinationKind, WebDavAuthMode};
 use wss_vault_core::sync::engine::{DestinationStatus, DestinationSyncState};
@@ -34,7 +34,7 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         .spacing(6)
         .align_y(Alignment::Center),
     )
-    .padding([8, 14])
+    .padding([7, 14])
     .style(primary_button(mode));
 
     if st.enabled && !st.syncing {
@@ -169,9 +169,14 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         .align_x(Alignment::Center);
 
     container(
-        scrollable(centered.padding([24, 30]))
-            .height(Length::Fill)
-            .style(scrollable_style(mode)),
+        scrollable(centered.padding(Padding {
+            top: 20.0,
+            right: 32.0,
+            bottom: 26.0,
+            left: 26.0,
+        }))
+        .height(Length::Fill)
+        .style(scrollable_style(mode)),
     )
     .width(Length::Fill)
     .height(Length::Fill)
@@ -196,8 +201,8 @@ fn destination_section<'a>(
         row![
             ui_icon(icon, 13.0, p.ink_muted()),
             text(title)
-                .size(11.5)
-                .font(FONT_SEMIBOLD)
+                .size(10.5)
+                .font(FONT_MEDIUM)
                 .color(p.ink_muted()),
         ]
         .spacing(6)
@@ -366,7 +371,7 @@ fn destination_row<'a>(
         .align_y(Alignment::Center)
         .width(Length::Fill),
     )
-    .padding([13, 15])
+    .padding([12, 16])
     .width(Length::Fill)
     .into()
 }

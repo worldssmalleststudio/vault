@@ -8,9 +8,21 @@ use crate::error::VaultError;
 use crate::sync::config::DEFAULT_SYNC_FILENAME;
 use crate::sync::detect::DetectedSyncFolder;
 
+pub const DEFAULT_UI_SCALE: f64 = 1.0;
+pub const MIN_UI_SCALE: f64 = 0.85;
+pub const MAX_UI_SCALE: f64 = 1.25;
+
+pub fn clamp_ui_scale(scale: f64) -> f64 {
+    if !scale.is_finite() {
+        DEFAULT_UI_SCALE
+    } else {
+        scale.clamp(MIN_UI_SCALE, MAX_UI_SCALE)
+    }
+}
+
 /// Non-sensitive UI preferences stored locally in `~/.local/share/wss-vault/prefs.json`.
 /// NEVER stores master passphrases, vault keys, or cloud sync credentials.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AppPreferences {
     #[serde(default = "default_theme")]
     pub theme: String,
@@ -20,6 +32,8 @@ pub struct AppPreferences {
     pub recent_vault_paths: Vec<String>,
     #[serde(default = "default_auto_lock_seconds")]
     pub auto_lock_seconds: u32,
+    #[serde(default = "default_ui_scale")]
+    pub ui_scale: f64,
 }
 
 fn default_theme() -> String {
@@ -30,6 +44,20 @@ fn default_auto_lock_seconds() -> u32 {
     300
 }
 
+fn default_ui_scale() -> f64 {
+    DEFAULT_UI_SCALE
+}
+
+impl AppPreferences {
+    pub fn effective_ui_scale(&self) -> f64 {
+        clamp_ui_scale(self.ui_scale)
+    }
+
+    pub fn set_ui_scale(&mut self, scale: f64) {
+        self.ui_scale = clamp_ui_scale(scale);
+    }
+}
+
 impl Default for AppPreferences {
     fn default() -> Self {
         Self {
@@ -37,6 +65,7 @@ impl Default for AppPreferences {
             last_vault_path: None,
             recent_vault_paths: Vec::new(),
             auto_lock_seconds: default_auto_lock_seconds(),
+            ui_scale: default_ui_scale(),
         }
     }
 }
@@ -175,12 +204,24 @@ pub fn prefs_path() -> PathBuf {
     app_data_dir().join("prefs.json")
 }
 
-pub fn load_preferences() -> AppPreferences {
-    let path = prefs_path();
-    let Ok(bytes) = fs::read(&path) else {
+pub fn load_preferences_from(path: &Path) -> AppPreferences {
+    let Ok(bytes) = fs::read(path) else {
         return AppPreferences::default();
     };
-    serde_json::from_slice(&bytes).unwrap_or_default()
+    let mut prefs: AppPreferences = serde_json::from_slice(&bytes).unwrap_or_default();
+    prefs.ui_scale = clamp_ui_scale(prefs.ui_scale);
+    prefs
+}
+
+pub fn save_preferences_to(path: &Path, prefs: &AppPreferences) -> Result<(), VaultError> {
+    let mut sanitized = prefs.clone();
+    sanitized.ui_scale = clamp_ui_scale(sanitized.ui_scale);
+    let bytes = serde_json::to_vec_pretty(&sanitized)?;
+    write_atomic_secure(path, &bytes)
+}
+
+pub fn load_preferences() -> AppPreferences {
+    load_preferences_from(&prefs_path())
 }
 
 pub fn save_preferences(prefs: &AppPreferences) -> Result<(), VaultError> {
@@ -188,9 +229,7 @@ pub fn save_preferences(prefs: &AppPreferences) -> Result<(), VaultError> {
         // In Portable USB mode, avoid cluttering the host OS filesystem.
         return Ok(());
     }
-    let path = prefs_path();
-    let bytes = serde_json::to_vec_pretty(prefs)?;
-    write_atomic_secure(&path, &bytes)
+    save_preferences_to(&prefs_path(), prefs)
 }
 
 pub fn record_recent_vault(path_str: &str) {
@@ -242,4 +281,55 @@ fn find_case_insensitive_dir(parent: &Path, target_lower: &str) -> Option<PathBu
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[test]
+    fn test_ui_scale_default_clamping_persistence_and_legacy_compat() {
+        // 1. Default is 1.0
+        let def = AppPreferences::default();
+        assert!((def.ui_scale - 1.0).abs() < f64::EPSILON);
+        assert!((def.effective_ui_scale() - 1.0).abs() < f64::EPSILON);
+
+        // 2. Clamping bounds 0.85..=1.25 and non-finite fallback
+        assert!((clamp_ui_scale(0.50) - MIN_UI_SCALE).abs() < f64::EPSILON);
+        assert!((clamp_ui_scale(2.50) - MAX_UI_SCALE).abs() < f64::EPSILON);
+        assert!((clamp_ui_scale(0.95) - 0.95).abs() < f64::EPSILON);
+        assert!((clamp_ui_scale(1.10) - 1.10).abs() < f64::EPSILON);
+        assert!((clamp_ui_scale(f64::NAN) - DEFAULT_UI_SCALE).abs() < f64::EPSILON);
+        assert!((clamp_ui_scale(f64::INFINITY) - DEFAULT_UI_SCALE).abs() < f64::EPSILON);
+
+        // 3. Backward-compatible deserialization of legacy prefs.json missing ui_scale
+        let legacy_json = r#"{"theme":"light","auto_lock_seconds":600}"#;
+        let legacy: AppPreferences = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(legacy.theme, "light");
+        assert_eq!(legacy.auto_lock_seconds, 600);
+        assert!((legacy.ui_scale - 1.0).abs() < f64::EPSILON);
+
+        // 4. Round-trip persistence & clamping on load/save
+        let dir = std::env::temp_dir().join(format!("wss-prefs-scale-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("prefs.json");
+
+        let mut prefs = AppPreferences::default();
+        prefs.set_ui_scale(0.95);
+        save_preferences_to(&file, &prefs).unwrap();
+        let loaded = load_preferences_from(&file);
+        assert!((loaded.ui_scale - 0.95).abs() < f64::EPSILON);
+
+        // Out-of-bounds value hand-edited in prefs.json gets clamped safely on load
+        std::fs::write(&file, r#"{"theme":"dark","ui_scale":4.2}"#).unwrap();
+        let clamped_hi = load_preferences_from(&file);
+        assert!((clamped_hi.ui_scale - MAX_UI_SCALE).abs() < f64::EPSILON);
+
+        std::fs::write(&file, r#"{"theme":"dark","ui_scale":0.2}"#).unwrap();
+        let clamped_lo = load_preferences_from(&file);
+        assert!((clamped_lo.ui_scale - MIN_UI_SCALE).abs() < f64::EPSILON);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -69,13 +69,13 @@ fn view_create(app: &WssVaultApp) -> Element<'_, Message> {
     let f = &app.lock_form;
 
     let mut header = column![
-        brand_svg(44.0),
+        brand_svg(38.0),
         text("WSS Vault")
-            .size(22)
+            .size(18)
             .font(FONT_SEMIBOLD)
             .color(p.ink_primary()),
         text("Create a master passphrase to lock your vault.")
-            .size(13)
+            .size(12.5)
             .color(p.ink_secondary())
             .align_x(Alignment::Center),
     ]
@@ -237,9 +237,9 @@ fn view_unlock(app: &WssVaultApp) -> Element<'_, Message> {
     let filename = vault_filename(&f.vault_path);
 
     let mut header = column![
-        brand_svg(44.0),
+        brand_svg(38.0),
         text("WSS Vault")
-            .size(22)
+            .size(18)
             .font(FONT_SEMIBOLD)
             .color(p.ink_primary()),
         row![
@@ -590,13 +590,13 @@ fn primary_cta<'a>(
 ) -> Element<'a, Message> {
     let mut cta = button(
         text(label)
-            .size(14)
+            .size(13)
             .font(FONT_SEMIBOLD)
             .align_x(Alignment::Center)
             .width(Length::Fill),
     )
     .width(Length::Fill)
-    .padding([12, 16])
+    .padding([11, 14])
     .style(primary_button(mode));
 
     if !busy {

@@ -2,7 +2,7 @@ use iced::widget::{
     Space, button, column, container, horizontal_rule, progress_bar, row, scrollable, text,
     text_input,
 };
-use iced::{Alignment, Element, Length};
+use iced::{Alignment, Element, Length, Padding};
 
 use wss_vault_core::otp::rfc::OtpType;
 use wss_vault_core::vault::models::{ItemData, ItemType, VaultItemView};
@@ -36,23 +36,23 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
                     .font(FONT_SEMIBOLD)
                     .color(p.ink_primary()),
                 text("Or create a new Login, Authenticator 2FA, Bank/Card, or Secure Note.")
-                    .size(13)
+                    .size(12.5)
                     .color(p.ink_secondary()),
                 row![
                     button(text("+ Login").size(12).font(FONT_SEMIBOLD))
-                        .padding([9, 14])
+                        .padding([7, 13])
                         .style(primary_button(mode))
                         .on_press(Message::OpenNewItem(ItemType::Login)),
                     button(text("+ 2FA").size(12).font(FONT_MEDIUM))
-                        .padding([9, 14])
+                        .padding([7, 12])
                         .style(secondary_button(mode))
                         .on_press(Message::OpenNewItem(ItemType::Authenticator)),
                     button(text("+ Bank / Card").size(12).font(FONT_MEDIUM))
-                        .padding([9, 14])
+                        .padding([7, 12])
                         .style(secondary_button(mode))
                         .on_press(Message::OpenNewItem(ItemType::BankCard)),
                     button(text("+ Note").size(12).font(FONT_MEDIUM))
-                        .padding([9, 14])
+                        .padding([7, 12])
                         .style(secondary_button(mode))
                         .on_press(Message::OpenNewItem(ItemType::SecureNote)),
                 ]
@@ -275,7 +275,7 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
 
         right_actions = right_actions.push(
             button(text("Copy Code").size(12).font(FONT_SEMIBOLD))
-                .padding([8, 14])
+                .padding([7, 13])
                 .style(primary_button(mode))
                 .on_press(Message::CopySecret {
                     label: "2FA Code".to_string(),
@@ -368,13 +368,23 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     content = content.push(attachments_card(app, item));
 
     container(
-        scrollable(content.padding([0, 6]))
-            .height(Length::Fill)
-            .style(scrollable_style(mode)),
+        scrollable(content.padding(Padding {
+            top: 0.0,
+            right: 14.0,
+            bottom: 16.0,
+            left: 0.0,
+        }))
+        .height(Length::Fill)
+        .style(scrollable_style(mode)),
     )
     .width(Length::Fill)
     .height(Length::Fill)
-    .padding([22, 26])
+    .padding(Padding {
+        top: 20.0,
+        right: 18.0,
+        bottom: 20.0,
+        left: 26.0,
+    })
     .style(canvas_container(mode))
     .into()
 }
@@ -522,7 +532,7 @@ fn grouped_item_fields_card<'a>(
     } else {
         let total = rows.len();
         for (idx, field_row) in rows.into_iter().enumerate() {
-            group_col = group_col.push(container(field_row).padding([12, 15]).width(Length::Fill));
+            group_col = group_col.push(container(field_row).padding([12, 16]).width(Length::Fill));
             if idx + 1 < total {
                 group_col = group_col.push(horizontal_rule(1).style(hairline_rule(mode)));
             }
@@ -751,13 +761,13 @@ fn quick_start_view(app: &WssVaultApp) -> Element<'_, Message> {
     let p = mode.palette();
 
     let header = column![
-        brand_svg(38.0),
+        brand_svg(36.0),
         text("Your vault is ready")
-            .size(22)
+            .size(18)
             .font(FONT_SEMIBOLD)
             .color(p.ink_primary()),
         text("Everything stays encrypted locally on this device. Start wherever is easiest.")
-            .size(13)
+            .size(12.5)
             .color(p.ink_secondary())
             .align_x(Alignment::Center),
     ]
@@ -771,7 +781,7 @@ fn quick_start_view(app: &WssVaultApp) -> Element<'_, Message> {
         "Import existing passwords",
         "Bring in logins & 2FA from Proton Pass, Google Chrome, Bitwarden, 1Password, or KeePass.",
         button(text("Import").size(12).font(FONT_SEMIBOLD))
-            .padding([9, 16])
+            .padding([7, 14])
             .style(primary_button(mode))
             .on_press(Message::OpenUniversalImportModal)
             .into(),
@@ -784,11 +794,11 @@ fn quick_start_view(app: &WssVaultApp) -> Element<'_, Message> {
         "Save a login, bank card, or scan a 2FA QR code.",
         row![
             button(text("Scan 2FA QR").size(12).font(FONT_MEDIUM))
-                .padding([8, 10])
+                .padding([7, 10])
                 .style(ghost_button(mode))
                 .on_press(Message::CaptureScreenQr),
             button(text("+ New Item").size(12).font(FONT_MEDIUM))
-                .padding([9, 14])
+                .padding([7, 12])
                 .style(secondary_button(mode))
                 .on_press(Message::OpenNewItem(ItemType::Login)),
         ]
@@ -803,7 +813,7 @@ fn quick_start_view(app: &WssVaultApp) -> Element<'_, Message> {
         "Set up Sync",
         "Connect as many cloud providers and offline USB/folder mirrors as you want.",
         button(text("Set Up Sync").size(12).font(FONT_MEDIUM))
-            .padding([9, 14])
+            .padding([7, 12])
             .style(secondary_button(mode))
             .on_press(Message::OpenCloudSyncModal)
             .into(),

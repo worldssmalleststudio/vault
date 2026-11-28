@@ -1,7 +1,7 @@
 use iced::widget::{
     Space, button, column, container, horizontal_rule, row, scrollable, stack, text, text_input,
 };
-use iced::{Alignment, Element, Length};
+use iced::{Alignment, Element, Length, Padding};
 
 use wss_vault_core::otp::rfc::OtpType;
 use wss_vault_core::vault::models::{ItemType, LiveOtpEntry};
@@ -35,19 +35,19 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         .spacing(3)
         .width(Length::Fill),
         button(text("Import QR").size(12).font(FONT_MEDIUM))
-            .padding([8, 12])
+            .padding([7, 12])
             .style(secondary_button(mode))
             .on_press(Message::PickQrImageFile),
         button(text("Paste URI").size(12).font(FONT_MEDIUM))
-            .padding([8, 12])
+            .padding([7, 12])
             .style(secondary_button(mode))
             .on_press(Message::ToggleOtpUriInput),
         button(text("+ Manual").size(12).font(FONT_MEDIUM))
-            .padding([8, 12])
+            .padding([7, 12])
             .style(secondary_button(mode))
             .on_press(Message::OpenNewItem(ItemType::Authenticator)),
         button(text("Scan Screen QR").size(12).font(FONT_SEMIBOLD))
-            .padding([8, 14])
+            .padding([7, 14])
             .style(primary_button(mode))
             .on_press(Message::CaptureScreenQr),
     ]
@@ -57,8 +57,8 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     let search_bar = clipped_input(
         mode,
         text_input("Filter 2FA accounts by issuer or account…", &app.search_query)
-            .size(12.5)
-            .padding([8, 11])
+            .size(12)
+            .padding([7, 10])
             .style(text_input_style(mode))
             .on_input(Message::SearchChanged),
     );
@@ -147,10 +147,15 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
             grid_rows = grid_rows.push(r);
             idx += 2;
         }
-        scrollable(grid_rows.padding([0, 6]))
-            .height(Length::Fill)
-            .style(scrollable_style(mode))
-            .into()
+        scrollable(grid_rows.padding(Padding {
+            top: 0.0,
+            right: 14.0,
+            bottom: 12.0,
+            left: 0.0,
+        }))
+        .height(Length::Fill)
+        .style(scrollable_style(mode))
+        .into()
     };
 
     container(
@@ -165,7 +170,12 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     )
     .width(Length::Fill)
     .height(Length::Fill)
-    .padding([22, 26])
+    .padding(Padding {
+        top: 20.0,
+        right: 18.0,
+        bottom: 20.0,
+        left: 26.0,
+    })
     .style(canvas_container(mode))
     .into()
 }

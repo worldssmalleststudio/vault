@@ -1,5 +1,5 @@
 use iced::widget::{Space, button, column, container, horizontal_rule, row, scrollable, text, text_input};
-use iced::{Alignment, Element, Length};
+use iced::{Alignment, Element, Length, Padding};
 
 use wss_vault_core::vault::models::{ItemData, ItemType, VaultItemView};
 
@@ -29,7 +29,7 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         clipped_input(
             mode,
             text_input("Search vault…", &app.search_query)
-                .size(12.5)
+                .size(12)
                 .padding([7, 9])
                 .style(text_input_style(mode))
                 .on_input(Message::SearchChanged)
@@ -81,7 +81,15 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         .padding(20)
         .into()
     } else {
-        let mut col = column![].spacing(3).padding(8).width(Length::Fill);
+        let mut col = column![]
+            .spacing(4)
+            .padding(Padding {
+                top: 8.0,
+                right: 12.0,
+                bottom: 10.0,
+                left: 8.0,
+            })
+            .width(Length::Fill);
         for item in items {
             let selected = app.selected_item_id.as_deref() == Some(item.id.as_str());
             let vault_name = app
@@ -140,7 +148,7 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
             col = col.push(
                 button(row_body)
                     .width(Length::Fill)
-                    .padding([10, 10])
+                    .padding([10, 12])
                     .style(list_row_button(mode, selected))
                     .on_press(Message::SelectItem(item.id.clone())),
             );

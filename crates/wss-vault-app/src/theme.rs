@@ -723,7 +723,7 @@ pub fn nav_item_button(
     }
 }
 
-/// Calm item-list row button: elevated card fill + crisp hairline border when selected (zero left stripes).
+/// Calm item-list row button: surface fill + crisp hairline border when selected (zero left stripes).
 pub fn list_row_button(
     mode: ThemeMode,
     selected: bool,
@@ -731,11 +731,11 @@ pub fn list_row_button(
     let p = mode.palette();
     move |_, status| {
         let (bg, border_col) = if selected {
-            (p.elevated(), p.border_strong())
+            (p.surface(), p.border_subtle())
         } else {
             match status {
                 button::Status::Active => (Color::TRANSPARENT, Color::TRANSPARENT),
-                button::Status::Hovered => (p.hover(), p.border_subtle()),
+                button::Status::Hovered => (p.hover(), Color::TRANSPARENT),
                 button::Status::Pressed => (p.elevated(), p.border_subtle()),
                 button::Status::Disabled => (Color::TRANSPARENT, Color::TRANSPARENT),
             }
@@ -750,6 +750,181 @@ pub fn list_row_button(
             },
             shadow: Shadow::default(),
         }
+    }
+}
+
+/// Compact segmented bar shell (used for Editor type bar and Settings Interface Scale).
+pub fn segmented_bar_container(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    let p = mode.palette();
+    move |_| container::Style {
+        text_color: Some(p.ink_primary()),
+        background: Some(Background::Color(p.surface())),
+        border: Border {
+            color: p.border_subtle(),
+            width: 1.0,
+            radius: Radius::from(9.0),
+        },
+        shadow: Shadow::default(),
+    }
+}
+
+/// Individual segment button inside `segmented_bar_container`.
+pub fn segmented_item_button(
+    mode: ThemeMode,
+    active: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let p = mode.palette();
+    move |_, status| {
+        let (bg, text_col) = if active {
+            (p.elevated(), p.ink_primary())
+        } else {
+            match status {
+                button::Status::Active => (Color::TRANSPARENT, p.ink_secondary()),
+                button::Status::Hovered | button::Status::Pressed => (p.hover(), p.ink_primary()),
+                button::Status::Disabled => (Color::TRANSPARENT, p.ink_muted()),
+            }
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: text_col,
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: Radius::from(6.0),
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+/// Clean surface pill button (Vault picker pill, Back button, Editor Cancel).
+pub fn surface_button(
+    mode: ThemeMode,
+    active: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let p = mode.palette();
+    move |_, status| {
+        let (bg, border_col, text_col) = if active {
+            (p.elevated(), p.border_strong(), p.ink_primary())
+        } else {
+            match status {
+                button::Status::Active => (p.surface(), p.border_subtle(), p.ink_primary()),
+                button::Status::Hovered | button::Status::Pressed => {
+                    (p.elevated(), p.border_strong(), p.ink_primary())
+                }
+                button::Status::Disabled => (p.surface(), p.border_subtle(), p.ink_muted()),
+            }
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: text_col,
+            border: Border {
+                color: border_col,
+                width: 1.0,
+                radius: Radius::from(8.0),
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+/// Star favorite toggle button in Editor top bar.
+pub fn star_toggle_button(
+    mode: ThemeMode,
+    starred: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let p = mode.palette();
+    move |_, status| {
+        let (bg, border_col) = if starred {
+            (p.surface(), with_alpha(p.accent_highlight(), 0.45))
+        } else {
+            match status {
+                button::Status::Active => (p.surface(), p.border_subtle()),
+                button::Status::Hovered | button::Status::Pressed => {
+                    (p.elevated(), p.border_strong())
+                }
+                button::Status::Disabled => (p.surface(), p.border_subtle()),
+            }
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: if starred {
+                p.accent_highlight()
+            } else {
+                p.ink_secondary()
+            },
+            border: Border {
+                color: border_col,
+                width: 1.0,
+                radius: Radius::from(8.0),
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+/// Quiet inline field action button (`Show`, `Hide`, `Generate`, `Copy`, `Scan Screen QR`).
+pub fn inline_action_button(mode: ThemeMode) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let p = mode.palette();
+    move |_, status| {
+        let (bg, border_col, text_col) = match status {
+            button::Status::Active => (p.canvas(), p.border_subtle(), p.ink_secondary()),
+            button::Status::Hovered | button::Status::Pressed => {
+                (p.elevated(), p.border_strong(), p.ink_primary())
+            }
+            button::Status::Disabled => (p.canvas(), p.border_subtle(), p.ink_muted()),
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: text_col,
+            border: Border {
+                color: border_col,
+                width: 1.0,
+                radius: Radius::from(6.0),
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+/// Quiet progressive-disclosure `+ Add ...` chip button.
+pub fn add_chip_button(mode: ThemeMode) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let p = mode.palette();
+    move |_, status| {
+        let (bg, border_col, text_col) = match status {
+            button::Status::Active => (Color::TRANSPARENT, p.border_strong(), p.ink_secondary()),
+            button::Status::Hovered | button::Status::Pressed => {
+                (p.surface(), p.border_strong(), p.ink_primary())
+            }
+            button::Status::Disabled => (Color::TRANSPARENT, p.border_subtle(), p.ink_muted()),
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: text_col,
+            border: Border {
+                color: border_col,
+                width: 1.0,
+                radius: Radius::from(9.0),
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+/// Borderless bare input inside grouped hairline cards (matches `.finput-bare` in HTML draft).
+pub fn bare_input_style(mode: ThemeMode) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+    let p = mode.palette();
+    move |_, _status| text_input::Style {
+        background: Background::Color(Color::TRANSPARENT),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: Radius::from(0.0),
+        },
+        icon: p.ink_muted(),
+        placeholder: p.ink_muted(),
+        value: p.ink_primary(),
+        selection: p.accent_tint(),
     }
 }
 

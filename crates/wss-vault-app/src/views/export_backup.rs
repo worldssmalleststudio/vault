@@ -1,7 +1,7 @@
 use iced::widget::{
     button, column, container, row, scrollable, text, text_input,
 };
-use iced::{Alignment, Element, Length};
+use iced::{Alignment, Element, Length, Padding};
 
 use crate::app::{Message, WssVaultApp};
 use crate::icons::vault_icon;
@@ -99,7 +99,7 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
                 &f.export_wss_passphrase,
             ),
             button(text("Export .wssvault").size(12).font(FONT_SEMIBOLD))
-                .padding([8, 14])
+                .padding([7, 14])
                 .style(primary_button(mode))
                 .on_press(Message::ExportWssSubmit),
         ]
@@ -144,7 +144,7 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
                 &f.export_kdbx_passphrase,
             ),
             button(text("Export KeePass .kdbx").size(12).font(FONT_MEDIUM))
-                .padding([8, 14])
+                .padding([7, 13])
                 .style(secondary_button(mode))
                 .on_press(Message::ExportKdbxSubmit),
         ]
@@ -189,7 +189,7 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
                 &f.import_wss_passphrase,
             ),
             button(text("Import & Merge").size(12).font(FONT_MEDIUM))
-                .padding([8, 14])
+                .padding([7, 13])
                 .style(secondary_button(mode))
                 .on_press(Message::ImportWssSubmit),
         ]
@@ -220,9 +220,14 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     let centered = container(body).width(Length::Fill).align_x(Alignment::Center);
 
     container(
-        scrollable(centered.padding([24, 30]))
-            .height(Length::Fill)
-            .style(scrollable_style(mode)),
+        scrollable(centered.padding(Padding {
+            top: 20.0,
+            right: 32.0,
+            bottom: 26.0,
+            left: 26.0,
+        }))
+        .height(Length::Fill)
+        .style(scrollable_style(mode)),
     )
     .width(Length::Fill)
     .height(Length::Fill)

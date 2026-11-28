@@ -1,34 +1,123 @@
 use iced::widget::{
-    button, column, container, row, scrollable, text, text_input,
+    button, column, container, horizontal_rule, row, scrollable, text, text_input,
 };
-use iced::{Alignment, Element, Length};
+use iced::{Alignment, Element, Length, Padding};
 
 use crate::app::{Message, WssVaultApp};
 use crate::theme::{
     FONT_MEDIUM, FONT_MONO, FONT_SEMIBOLD, ThemeMode, canvas_container, card_container,
-    chip_button, primary_button, scrollable_style, secondary_button, text_input_style,
+    chip_button, hairline_rule, primary_button, scrollable_style, secondary_button,
+    segmented_bar_container, segmented_item_button, text_input_style,
 };
 use crate::views::{
     SECRET_INPUT_LINE_HEIGHT, clipped_input, error_banner, field_label, ok_banner, redraw_guarded,
     section_heading,
 };
 
+const UI_SCALE_PRESETS: &[(&str, f64)] = &[
+    ("90%", 0.90),
+    ("95%", 0.95),
+    ("100%", 1.00),
+    ("110%", 1.10),
+];
+
 pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     let mode = app.theme_mode;
     let p = mode.palette();
     let f = &app.settings_form;
     let s = &app.snapshot.settings;
+    let current_scale = app.prefs.effective_ui_scale();
 
     let header = column![
         text("Settings")
             .size(18)
             .font(FONT_SEMIBOLD)
             .color(p.ink_primary()),
-        text("Auto-lock, smart clipboard hygiene, appearance, and master passphrase.")
+        text("Interface scale, appearance, auto-lock, smart clipboard hygiene, and master passphrase.")
             .size(12.5)
             .color(p.ink_secondary()),
     ]
     .spacing(4);
+
+    // Grouped Hairline Appearance & Interface Scale Card
+    let theme_row = container(
+        row![
+            column![
+                text("Theme")
+                    .size(13)
+                    .font(FONT_MEDIUM)
+                    .color(p.ink_primary()),
+                text(match mode {
+                    ThemeMode::Dark => "Matte Carbon Dark (#111113 + Signal Yellow)",
+                    ThemeMode::Light => "Porcelain Light (#F7F7F5 + Signal Yellow)",
+                })
+                .size(12)
+                .color(p.ink_secondary()),
+            ]
+            .spacing(3)
+            .width(Length::Fill),
+            button(
+                text(match mode {
+                    ThemeMode::Dark => "Switch to Porcelain Light",
+                    ThemeMode::Light => "Switch to Matte Carbon Dark",
+                })
+                .size(12)
+                .font(FONT_MEDIUM),
+            )
+            .padding([7, 12])
+            .style(secondary_button(mode))
+            .on_press(Message::ToggleTheme),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([12, 16]);
+
+    let mut scale_seg_row = row![].spacing(2).align_y(Alignment::Center);
+    for &(label, preset) in UI_SCALE_PRESETS {
+        let active = (current_scale - preset).abs() < 0.005;
+        scale_seg_row = scale_seg_row.push(
+            button(text(label).size(12).font(FONT_MEDIUM))
+                .padding([6, 11])
+                .style(segmented_item_button(mode, active))
+                .on_press(Message::SettingsUiScaleChanged(preset)),
+        );
+    }
+
+    let scale_row = container(
+        row![
+            column![
+                text("Interface Scale")
+                    .size(13)
+                    .font(FONT_MEDIUM)
+                    .color(p.ink_primary()),
+                text("Adjust overall UI density live — takes effect immediately with no restart.")
+                    .size(12)
+                    .color(p.ink_secondary()),
+            ]
+            .spacing(3)
+            .width(Length::Fill),
+            container(scale_seg_row)
+                .padding(3)
+                .style(segmented_bar_container(mode)),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([12, 16]);
+
+    let appearance = container(
+        column![
+            theme_row,
+            horizontal_rule(1).style(hairline_rule(mode)),
+            scale_row,
+        ]
+        .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .style(card_container(mode));
 
     let vault_info = container(
         column![
@@ -52,38 +141,7 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         .spacing(6),
     )
     .width(Length::Fill)
-    .padding(16)
-    .style(card_container(mode));
-
-    let appearance = container(
-        row![
-            column![
-                section_heading(mode, "Appearance"),
-                text(match mode {
-                    ThemeMode::Dark => "Matte Carbon Dark (#111113 + Signal Yellow)",
-                    ThemeMode::Light => "Porcelain Light (#F7F7F5 + Signal Yellow)",
-                })
-                .size(12)
-                .color(p.ink_secondary()),
-            ]
-            .spacing(3)
-            .width(Length::Fill),
-            button(
-                text(match mode {
-                    ThemeMode::Dark => "Switch to Porcelain Light",
-                    ThemeMode::Light => "Switch to Matte Carbon Dark",
-                })
-                .size(12)
-                .font(FONT_MEDIUM),
-            )
-            .padding([8, 12])
-            .style(secondary_button(mode))
-            .on_press(Message::ToggleTheme),
-        ]
-        .align_y(Alignment::Center),
-    )
-    .width(Length::Fill)
-    .padding(16)
+    .padding([14, 16])
     .style(card_container(mode));
 
     let timers = container(
@@ -110,7 +168,7 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         .spacing(8),
     )
     .width(Length::Fill)
-    .padding(16)
+    .padding([14, 16])
     .style(card_container(mode));
 
     let passphrase_card = container(
@@ -121,7 +179,7 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
                     mode,
                     text_input("Current master passphrase", &f.current_passphrase)
                         .secure(true)
-                        .size(12)
+                        .size(12.5)
                         .line_height(SECRET_INPUT_LINE_HEIGHT)
                         .padding([8, 10])
                         .style(text_input_style(mode))
@@ -135,7 +193,7 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
                     mode,
                     text_input("New master passphrase (min 8 chars)", &f.new_passphrase)
                         .secure(true)
-                        .size(12)
+                        .size(12.5)
                         .line_height(SECRET_INPUT_LINE_HEIGHT)
                         .padding([8, 10])
                         .style(text_input_style(mode))
@@ -149,7 +207,7 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
                     mode,
                     text_input("Confirm new master passphrase", &f.confirm_passphrase)
                         .secure(true)
-                        .size(12)
+                        .size(12.5)
                         .line_height(SECRET_INPUT_LINE_HEIGHT)
                         .padding([8, 10])
                         .style(text_input_style(mode))
@@ -163,17 +221,17 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
                     .size(12)
                     .font(FONT_SEMIBOLD),
             )
-            .padding([8, 14])
+            .padding([7, 14])
             .style(primary_button(mode))
             .on_press(Message::SettingsChangePassSubmit),
         ]
         .spacing(10),
     )
     .width(Length::Fill)
-    .padding(16)
+    .padding([14, 16])
     .style(card_container(mode));
 
-    let mut body = column![header, vault_info, appearance, timers, passphrase_card]
+    let mut body = column![header, appearance, timers, vault_info, passphrase_card]
         .spacing(16)
         .max_width(840)
         .width(Length::Fill);
@@ -188,9 +246,14 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     let centered = container(body).width(Length::Fill).align_x(Alignment::Center);
 
     container(
-        scrollable(centered.padding([24, 30]))
-            .height(Length::Fill)
-            .style(scrollable_style(mode)),
+        scrollable(centered.padding(Padding {
+            top: 20.0,
+            right: 32.0,
+            bottom: 26.0,
+            left: 26.0,
+        }))
+        .height(Length::Fill)
+        .style(scrollable_style(mode)),
     )
     .width(Length::Fill)
     .height(Length::Fill)
@@ -199,16 +262,16 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
 }
 
 fn lock_chip<'a>(mode: ThemeMode, label: &'a str, mins: u32, current: u32) -> Element<'a, Message> {
-    button(text(label).size(11).font(FONT_MEDIUM))
-        .padding([5, 10])
+    button(text(label).size(11.5).font(FONT_MEDIUM))
+        .padding([6, 11])
         .style(chip_button(mode, mins == current))
         .on_press(Message::SettingsAutoLockChanged(mins))
         .into()
 }
 
 fn clip_chip<'a>(mode: ThemeMode, label: &'a str, secs: u32, current: u32) -> Element<'a, Message> {
-    button(text(label).size(11).font(FONT_MEDIUM))
-        .padding([5, 10])
+    button(text(label).size(11.5).font(FONT_MEDIUM))
+        .padding([6, 11])
         .style(chip_button(mode, secs == current))
         .on_press(Message::SettingsClipboardSecondsChanged(secs))
         .into()

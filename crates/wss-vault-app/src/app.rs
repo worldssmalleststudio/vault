@@ -35,12 +35,12 @@ use wss_vault_core::vault::import::{
 };
 use wss_vault_core::vault::kdbx_export::export_document_to_kdbx;
 use wss_vault_core::vault::models::{
-    AuthenticatorData, BankCardData, CustomField, ItemData, ItemType, LiveOtpEntry, LoginData,
-    SecureNoteData, VaultItemInput, VaultItemView, VaultSettings, VaultSnapshot,
+    AuthenticatorData, BackupCode, BankCardData, CustomField, ItemData, ItemType, LiveOtpEntry,
+    LoginData, SecureNoteData, VaultItemInput, VaultItemView, VaultSettings, VaultSnapshot,
 };
 use wss_vault_core::vault::prefs::{
-    AppPreferences, PortableVaultInfo, default_vault_path, detect_portable_vault, load_preferences,
-    record_recent_vault, save_preferences,
+    AppPreferences, PortableVaultInfo, clamp_ui_scale, default_vault_path, detect_portable_vault,
+    load_preferences, record_recent_vault, save_preferences,
 };
 use wss_vault_core::vault::store::VaultManager;
 
@@ -79,6 +79,7 @@ pub enum SyncProviderTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MainPage {
     Workspace,
+    ItemEditor,
     Authenticator,
     Sync,
     UniversalImport,
@@ -88,7 +89,6 @@ pub enum MainPage {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveModal {
-    ItemEditor,
     CommandPalette,
 }
 
@@ -345,12 +345,26 @@ pub struct ItemEditorForm {
     pub editing_item_id: Option<String>,
     pub item_type: ItemType,
     pub vault_id: String,
+    pub show_vault_picker: bool,
     pub title: String,
     pub favorite: bool,
     pub tags_csv: String,
     pub notes: String,
+    // Progressive disclosure flags (all collapsed on New, auto-expanded on Edit when populated)
+    pub show_totp_section: bool,
+    pub show_recovery_section: bool,
+    pub show_notes_section: bool,
+    pub show_otp_advanced: bool,
+    pub show_bank_extra_section: bool,
+    pub show_custom_fields_section: bool,
+    // Recovery codes (space/comma/newline separated) + preserved existing code metadata
+    pub recovery_codes_text: String,
+    pub existing_backup_codes: Vec<BackupCode>,
+    // Pending encrypted file attachments queued during New Note / ID creation
+    pub pending_attachments: Vec<PathBuf>,
     // Login fields
     pub urls_csv: String,
+    pub has_separate_email: bool,
     pub username: String,
     pub email: String,
     pub password: String,
@@ -399,11 +413,22 @@ impl ItemEditorForm {
             editing_item_id: None,
             item_type,
             vault_id,
+            show_vault_picker: false,
             title: String::new(),
             favorite: false,
             tags_csv: String::new(),
             notes: String::new(),
+            show_totp_section: false,
+            show_recovery_section: false,
+            show_notes_section: false,
+            show_otp_advanced: false,
+            show_bank_extra_section: false,
+            show_custom_fields_section: false,
+            recovery_codes_text: String::new(),
+            existing_backup_codes: Vec::new(),
+            pending_attachments: Vec::new(),
             urls_csv: String::new(),
+            has_separate_email: false,
             username: String::new(),
             email: String::new(),
             password: String::new(),
@@ -437,13 +462,8 @@ impl ItemEditorForm {
             cvv: String::new(),
             atm_pin: String::new(),
             helpline_phone: String::new(),
-            document_type: "Identity / Note".to_string(),
-            custom_fields: vec![CustomField {
-                id: Uuid::new_v4().to_string(),
-                label: "Reference Number".to_string(),
-                value: String::new(),
-                sensitive: false,
-            }],
+            document_type: String::new(),
+            custom_fields: Vec::new(),
             error: None,
         }
     }
@@ -456,25 +476,60 @@ impl ItemEditorForm {
         form.tags_csv = item.tags.join(", ");
         form.notes = item.notes.clone();
 
+        if !item.backup_codes.is_empty() {
+            form.show_recovery_section = true;
+            form.existing_backup_codes = item.backup_codes.clone();
+            form.recovery_codes_text = item
+                .backup_codes
+                .iter()
+                .map(|c| c.code.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+        }
+
+        if !item.notes.trim().is_empty() || !item.tags.is_empty() {
+            form.show_notes_section = true;
+        }
+
         match &item.data {
             ItemData::Login(l) => {
                 form.urls_csv = l.urls.join(", ");
-                form.username = l.username.clone();
-                form.email = l.email.clone();
+                if !l.username.trim().is_empty() && !l.email.trim().is_empty() {
+                    form.has_separate_email = true;
+                    form.username = l.username.clone();
+                    form.email = l.email.clone();
+                } else if !l.email.trim().is_empty() {
+                    form.has_separate_email = false;
+                    form.username = l.email.clone();
+                    form.email = String::new();
+                } else {
+                    form.has_separate_email = false;
+                    form.username = l.username.clone();
+                    form.email = String::new();
+                }
                 form.password = l.password.clone();
                 if let Some(ref totp) = l.totp {
                     form.login_totp_secret = totp.secret.clone();
+                    form.show_totp_section = true;
                 }
             }
             ItemData::Authenticator(a) => {
                 form.otp_type = a.otp.otp_type;
-                form.otp_issuer = a.otp.issuer.clone();
+                form.otp_issuer = if a.otp.issuer.trim().is_empty() {
+                    item.title.clone()
+                } else {
+                    a.otp.issuer.clone()
+                };
                 form.otp_account = a.otp.account_name.clone();
                 form.otp_secret = a.otp.secret.clone();
                 form.otp_algorithm = a.otp.algorithm;
                 form.otp_digits = a.otp.digits;
                 form.otp_period = a.otp.period.to_string();
                 form.otp_counter = a.otp.counter.to_string();
+                form.show_otp_advanced = a.otp.otp_type != OtpType::Totp
+                    || a.otp.algorithm != OtpAlgorithm::Sha1
+                    || a.otp.digits != 6
+                    || a.otp.period != 30;
             }
             ItemData::BankCard(b) => {
                 form.institution_name = b.institution_name.clone();
@@ -488,19 +543,44 @@ impl ItemEditorForm {
                 form.cvv = b.cvv.clone();
                 form.atm_pin = b.atm_pin.clone();
                 form.helpline_phone = b.helpline_phone.clone();
+                form.show_bank_extra_section = !b.institution_name.trim().is_empty()
+                    || !b.account_holder.trim().is_empty()
+                    || !b.customer_id.trim().is_empty()
+                    || !b.netbanking_password.trim().is_empty()
+                    || !b.atm_pin.trim().is_empty()
+                    || !b.helpline_phone.trim().is_empty()
+                    || !item.notes.trim().is_empty()
+                    || !item.tags.is_empty();
             }
             ItemData::SecureNote(s) => {
                 form.document_type = s.document_type.clone();
                 form.custom_fields = s.fields.clone();
+                form.show_custom_fields_section =
+                    !s.fields.is_empty() || !s.document_type.trim().is_empty();
+                form.show_notes_section = !item.tags.is_empty();
             }
         }
         form
     }
 
     pub fn build_input(&self) -> Result<VaultItemInput, String> {
-        let title = self.title.trim().to_string();
+        let title = if self.item_type == ItemType::Authenticator && self.title.trim().is_empty() {
+            let fallback = if !self.otp_issuer.trim().is_empty() {
+                self.otp_issuer.trim()
+            } else {
+                self.otp_account.trim()
+            };
+            fallback.to_string()
+        } else {
+            self.title.trim().to_string()
+        };
+
         if title.is_empty() {
-            return Err("Title cannot be empty.".to_string());
+            return Err(if self.item_type == ItemType::Authenticator {
+                "Service / Issuer cannot be empty.".to_string()
+            } else {
+                "Title cannot be empty.".to_string()
+            });
         }
 
         let tags: Vec<String> = self
@@ -508,6 +588,31 @@ impl ItemEditorForm {
             .split(',')
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
+            .collect();
+
+        let backup_codes: Vec<BackupCode> = self
+            .recovery_codes_text
+            .split(|c: char| {
+                c == '\n' || c == '\r' || c == ',' || c == ';' || c == '\t' || c == ' '
+            })
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|code_str| {
+                if let Some(existing) = self
+                    .existing_backup_codes
+                    .iter()
+                    .find(|c| c.code == code_str)
+                {
+                    existing.clone()
+                } else {
+                    BackupCode {
+                        id: Uuid::new_v4().to_string(),
+                        code: code_str.to_string(),
+                        used: false,
+                        used_at: None,
+                    }
+                }
+            })
             .collect();
 
         let data = match self.item_type {
@@ -518,24 +623,39 @@ impl ItemEditorForm {
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
                     .collect();
+
+                let (username, email) = if self.has_separate_email || !self.email.trim().is_empty()
+                {
+                    (
+                        self.username.trim().to_string(),
+                        self.email.trim().to_string(),
+                    )
+                } else {
+                    let ident = self.username.trim();
+                    if ident.contains('@') && !ident.contains(char::is_whitespace) {
+                        (String::new(), ident.to_string())
+                    } else {
+                        (ident.to_string(), String::new())
+                    }
+                };
+
                 let totp = if self.login_totp_secret.trim().is_empty() {
                     None
                 } else {
                     let raw = self.login_totp_secret.trim();
                     if raw.starts_with("otpauth://") {
-                        let parsed = parse_any_otp_payload(raw)
+                        parse_any_otp_payload(raw)
                             .map_err(|e| e.to_string())?
                             .into_iter()
-                            .next();
-                        parsed
+                            .next()
                     } else {
                         Some(OtpConfig {
                             otp_type: OtpType::Totp,
                             issuer: title.clone(),
-                            account_name: if !self.email.trim().is_empty() {
-                                self.email.trim().to_string()
+                            account_name: if !email.is_empty() {
+                                email.clone()
                             } else {
-                                self.username.trim().to_string()
+                                username.clone()
                             },
                             secret: raw.to_string(),
                             algorithm: OtpAlgorithm::Sha1,
@@ -547,8 +667,8 @@ impl ItemEditorForm {
                 };
                 ItemData::Login(LoginData {
                     urls,
-                    username: self.username.trim().to_string(),
-                    email: self.email.trim().to_string(),
+                    username,
+                    email,
                     password: self.password.clone(),
                     totp,
                 })
@@ -556,7 +676,7 @@ impl ItemEditorForm {
             ItemType::Authenticator => {
                 let raw_secret = self.otp_secret.trim();
                 if raw_secret.is_empty() {
-                    return Err("OTP Secret or otpauth:// URI is required.".to_string());
+                    return Err("Secret key or otpauth:// link is required.".to_string());
                 }
                 let otp = if raw_secret.starts_with("otpauth://") {
                     parse_any_otp_payload(raw_secret)
@@ -612,7 +732,7 @@ impl ItemEditorForm {
             favorite: self.favorite,
             tags,
             notes: self.notes.clone(),
-            backup_codes: Vec::new(),
+            backup_codes,
             data,
         })
     }
@@ -941,6 +1061,7 @@ pub struct WssVaultApp {
 
     // Main workspace navigation & selection
     pub main_page: MainPage,
+    pub editor_return_page: MainPage,
     pub filter: SidebarFilter,
     pub search_query: String,
     pub selected_item_id: Option<String>,
@@ -1071,14 +1192,25 @@ pub enum Message {
     QrCaptured(Result<Vec<OtpConfig>, String>),
     IncrementHotp(String),
 
-    // Item Editor Modal
+    // Item Editor (Inline Workspace Pane)
     CloseModal,
     EditorTypeChanged(ItemType),
+    EditorToggleVaultPicker,
     EditorVaultChanged(String),
     EditorTitleChanged(String),
     EditorFavoriteToggled(bool),
     EditorTagsChanged(String),
     EditorNotesChanged(String),
+    EditorToggleTotpSection(bool),
+    EditorToggleRecoverySection(bool),
+    EditorToggleNotesSection(bool),
+    EditorToggleOtpAdvancedSection(bool),
+    EditorToggleBankExtraSection(bool),
+    EditorToggleCustomFieldsSection(bool),
+    EditorRecoveryCodesChanged(String),
+    EditorPickPendingAttachment,
+    EditorPendingAttachmentPicked(Option<PathBuf>),
+    EditorRemovePendingAttachment(usize),
     EditorUrlsChanged(String),
     EditorUsernameChanged(String),
     EditorEmailChanged(String),
@@ -1195,8 +1327,9 @@ pub enum Message {
     UniversalImportBackToPick,
     UniversalImportApply,
 
-    // Settings Modal
+    // Settings
     OpenSettingsModal,
+    SettingsUiScaleChanged(f64),
     SettingsAutoLockChanged(u32),
     SettingsClipboardSecondsChanged(u32),
     SettingsCurrentPassChanged(String),
@@ -1244,6 +1377,7 @@ impl WssVaultApp {
             sync_status: SyncStatus::disabled(),
             lock_form,
             main_page: MainPage::Workspace,
+            editor_return_page: MainPage::Workspace,
             filter: SidebarFilter::All,
             search_query: String::new(),
             selected_item_id: None,
@@ -1288,6 +1422,10 @@ impl WssVaultApp {
 
     pub fn theme(&self) -> Theme {
         self.theme_mode.iced_theme()
+    }
+
+    pub fn scale_factor(&self) -> f64 {
+        self.prefs.effective_ui_scale()
     }
 
     /// 0% Idle CPU Discipline:
@@ -1477,6 +1615,7 @@ impl WssVaultApp {
         self.snapshot = VaultSnapshot::locked();
         self.sync_status = SyncStatus::disabled();
         self.main_page = MainPage::Workspace;
+        self.editor_return_page = MainPage::Workspace;
         self.selected_item_id = None;
         self.live_otps.clear();
         self.revealed_fields.clear();
@@ -1607,8 +1746,10 @@ impl WssVaultApp {
             Message::EscapePressed => {
                 if self.active_modal.is_some() {
                     self.active_modal = None;
-                    self.editor_form = None;
                     self.palette_query.clear();
+                } else if self.main_page == MainPage::ItemEditor {
+                    self.editor_form = None;
+                    self.main_page = self.editor_return_page;
                 } else if self.sync_editor.is_some() {
                     self.sync_editor = None;
                 } else if self.show_move_vault_picker {
@@ -2014,6 +2155,7 @@ impl WssVaultApp {
                     self.import_modal.clear_secrets();
                 }
                 self.sync_editor = None;
+                self.editor_form = None;
                 self.filter = filter.clone();
                 self.main_page = if matches!(filter, SidebarFilter::Authenticator) {
                     MainPage::Authenticator
@@ -2125,7 +2267,7 @@ impl WssVaultApp {
                             self.filter = SidebarFilter::All;
                         }
                         self.apply_snapshot(snap);
-                        self.set_toast("Sub-vault deleted", None, ToastTone::Accent, 4, false);
+                        self.set_toast("Vault deleted", None, ToastTone::Accent, 4, false);
                         self.schedule_debounced_sync()
                     }
                     Err(e) => {
@@ -2141,16 +2283,24 @@ impl WssVaultApp {
                     return Task::none();
                 }
                 let vid = self.default_sub_vault_id();
+                if self.main_page != MainPage::ItemEditor {
+                    self.editor_return_page = self.main_page;
+                }
+                self.active_modal = None;
                 self.editor_form = Some(ItemEditorForm::new_item(item_type, vid));
-                self.active_modal = Some(ActiveModal::ItemEditor);
+                self.main_page = MainPage::ItemEditor;
                 Task::none()
             }
 
             Message::OpenEditSelectedItem => {
                 if let Some(item) = self.selected_item().cloned() {
                     self.show_move_vault_picker = false;
+                    if self.main_page != MainPage::ItemEditor {
+                        self.editor_return_page = self.main_page;
+                    }
+                    self.active_modal = None;
                     self.editor_form = Some(ItemEditorForm::from_existing(&item));
-                    self.active_modal = Some(ActiveModal::ItemEditor);
+                    self.main_page = MainPage::ItemEditor;
                 }
                 Task::none()
             }
@@ -2497,6 +2647,49 @@ impl WssVaultApp {
             Message::QrCaptured(res) => match res {
                 Ok(accounts) if accounts.is_empty() => Task::none(),
                 Ok(accounts) => {
+                    if self.main_page == MainPage::ItemEditor {
+                        if let Some(ref mut f) = self.editor_form {
+                            if let Some(first) = accounts.first() {
+                                match f.item_type {
+                                    ItemType::Login => {
+                                        f.login_totp_secret = first.secret.clone();
+                                        f.show_totp_section = true;
+                                        self.set_toast(
+                                            "Scanned 2FA key into login",
+                                            None,
+                                            ToastTone::Ok,
+                                            4,
+                                            false,
+                                        );
+                                        return Task::none();
+                                    }
+                                    ItemType::Authenticator => {
+                                        f.otp_type = first.otp_type;
+                                        f.otp_issuer = first.issuer.clone();
+                                        f.otp_account = first.account_name.clone();
+                                        f.otp_secret = first.secret.clone();
+                                        f.otp_algorithm = first.algorithm;
+                                        f.otp_digits = first.digits;
+                                        f.otp_period = first.period.to_string();
+                                        f.otp_counter = first.counter.to_string();
+                                        if f.title.trim().is_empty() {
+                                            f.title = first.issuer.clone();
+                                        }
+                                        self.set_toast(
+                                            "Scanned 2FA QR into form",
+                                            None,
+                                            ToastTone::Ok,
+                                            4,
+                                            false,
+                                        );
+                                        return Task::none();
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+
                     let vid = self.default_sub_vault_id();
                     match self.vault.import_otp_accounts(&vid, accounts) {
                         Ok((count, snap)) => {
@@ -2533,12 +2726,14 @@ impl WssVaultApp {
                 }
             },
 
-            // ===================== ITEM EDITOR MODAL =====================
+            // ===================== ITEM EDITOR (INLINE PANE) =====================
             Message::CloseModal => {
                 if self.active_modal.is_some() {
                     self.active_modal = None;
-                    self.editor_form = None;
                     self.palette_query.clear();
+                } else if self.main_page == MainPage::ItemEditor {
+                    self.editor_form = None;
+                    self.main_page = self.editor_return_page;
                 } else {
                     self.sync_editor = None;
                     self.import_modal.clear_secrets();
@@ -2550,13 +2745,21 @@ impl WssVaultApp {
             Message::EditorTypeChanged(t) => {
                 if let Some(ref mut f) = self.editor_form {
                     f.item_type = t;
+                    f.show_vault_picker = false;
                     f.error = None;
+                }
+                Task::none()
+            }
+            Message::EditorToggleVaultPicker => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.show_vault_picker = !f.show_vault_picker;
                 }
                 Task::none()
             }
             Message::EditorVaultChanged(vid) => {
                 if let Some(ref mut f) = self.editor_form {
                     f.vault_id = vid;
+                    f.show_vault_picker = false;
                 }
                 Task::none()
             }
@@ -2582,6 +2785,108 @@ impl WssVaultApp {
             Message::EditorNotesChanged(v) => {
                 if let Some(ref mut f) = self.editor_form {
                     f.notes = v;
+                }
+                Task::none()
+            }
+            Message::EditorToggleTotpSection(open) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.show_totp_section = open;
+                    if !open {
+                        f.login_totp_secret.clear();
+                    }
+                }
+                Task::none()
+            }
+            Message::EditorToggleRecoverySection(open) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.show_recovery_section = open;
+                    if !open {
+                        f.recovery_codes_text.clear();
+                        f.existing_backup_codes.clear();
+                    }
+                }
+                Task::none()
+            }
+            Message::EditorToggleNotesSection(open) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.show_notes_section = open;
+                    if !open {
+                        if f.item_type != ItemType::SecureNote {
+                            f.notes.clear();
+                        }
+                        f.tags_csv.clear();
+                    }
+                }
+                Task::none()
+            }
+            Message::EditorToggleOtpAdvancedSection(open) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.show_otp_advanced = open;
+                }
+                Task::none()
+            }
+            Message::EditorToggleBankExtraSection(open) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.show_bank_extra_section = open;
+                    if !open {
+                        f.institution_name.clear();
+                        f.account_holder.clear();
+                        f.customer_id.clear();
+                        f.netbanking_password.clear();
+                        f.atm_pin.clear();
+                        f.helpline_phone.clear();
+                        f.notes.clear();
+                        f.tags_csv.clear();
+                    }
+                }
+                Task::none()
+            }
+            Message::EditorToggleCustomFieldsSection(open) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.show_custom_fields_section = open;
+                    if open {
+                        if f.custom_fields.is_empty() {
+                            f.custom_fields.push(CustomField {
+                                id: Uuid::new_v4().to_string(),
+                                label: String::new(),
+                                value: String::new(),
+                                sensitive: false,
+                            });
+                        }
+                    } else {
+                        f.document_type.clear();
+                        f.custom_fields.clear();
+                    }
+                }
+                Task::none()
+            }
+            Message::EditorRecoveryCodesChanged(v) => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.recovery_codes_text = v;
+                }
+                Task::none()
+            }
+            Message::EditorPickPendingAttachment => Task::perform(
+                async {
+                    rfd::AsyncFileDialog::new()
+                        .set_title("Attach Encrypted File (Max 10 MiB)")
+                        .pick_file()
+                        .await
+                        .map(|h| h.path().to_path_buf())
+                },
+                Message::EditorPendingAttachmentPicked,
+            ),
+            Message::EditorPendingAttachmentPicked(opt) => {
+                if let (Some(path), Some(ref mut f)) = (opt, self.editor_form.as_mut()) {
+                    f.pending_attachments.push(path);
+                }
+                Task::none()
+            }
+            Message::EditorRemovePendingAttachment(idx) => {
+                if let Some(ref mut f) = self.editor_form {
+                    if idx < f.pending_attachments.len() {
+                        f.pending_attachments.remove(idx);
+                    }
                 }
                 Task::none()
             }
@@ -2866,7 +3171,7 @@ impl WssVaultApp {
                 let Some(form) = self.editor_form.clone() else {
                     return Task::none();
                 };
-                let mut input = match form.build_input() {
+                let input = match form.build_input() {
                     Ok(i) => i,
                     Err(e) => {
                         if let Some(ref mut f) = self.editor_form {
@@ -2876,25 +3181,25 @@ impl WssVaultApp {
                     }
                 };
 
-                // Preserve existing backup codes when editing
-                if let Some(ref existing_id) = form.editing_item_id {
-                    if let Some(existing) =
-                        self.snapshot.items.iter().find(|i| &i.id == existing_id)
-                    {
-                        input.backup_codes = existing.backup_codes.clone();
-                    }
-                }
-
                 let result = match form.editing_item_id {
                     Some(ref id) => self.vault.update_item(id, input),
                     None => self.vault.create_item(input),
                 };
 
                 match result {
-                    Ok((item, snap)) => {
+                    Ok((item, mut snap)) => {
+                        // Attach any files queued during New Note / ID creation
+                        for att_path in &form.pending_attachments {
+                            if let Ok((_meta, updated_snap)) =
+                                self.vault.add_attachment_from_path(&item.id, att_path)
+                            {
+                                snap = updated_snap;
+                            }
+                        }
                         self.selected_item_id = Some(item.id.clone());
                         self.active_modal = None;
                         self.editor_form = None;
+                        self.main_page = MainPage::Workspace;
                         self.apply_snapshot(snap);
                         self.set_toast(
                             format!("Saved \"{}\"", item.title),
@@ -2920,6 +3225,7 @@ impl WssVaultApp {
                     return Task::none();
                 }
                 self.active_modal = None;
+                self.editor_form = None;
                 self.sync_status = self.sync_engine.get_status(&self.vault);
                 self.detected_cloud_folders = detect_cloud_sync_folders();
                 self.detected_usb_drives = detect_usb_drives();
@@ -3312,6 +3618,7 @@ impl WssVaultApp {
                     ..ExportBackupForm::default()
                 };
                 self.active_modal = None;
+                self.editor_form = None;
                 self.sync_editor = None;
                 self.main_page = MainPage::ExportBackup;
                 Task::none()
@@ -3473,6 +3780,7 @@ impl WssVaultApp {
                 let default_vid = self.default_sub_vault_id();
                 self.import_modal.reset_for_open(default_vid);
                 self.active_modal = None;
+                self.editor_form = None;
                 self.sync_editor = None;
                 self.main_page = MainPage::UniversalImport;
                 Task::none()
@@ -3679,8 +3987,16 @@ impl WssVaultApp {
                 }
                 self.settings_form = SettingsForm::default();
                 self.active_modal = None;
+                self.editor_form = None;
                 self.sync_editor = None;
                 self.main_page = MainPage::Settings;
+                Task::none()
+            }
+
+            Message::SettingsUiScaleChanged(scale) => {
+                self.prefs.ui_scale = clamp_ui_scale(scale);
+                #[cfg(not(test))]
+                let _ = save_preferences(&self.prefs);
                 Task::none()
             }
 
@@ -3846,6 +4162,7 @@ impl WssVaultApp {
                         .into()
                     }
                 }
+                MainPage::ItemEditor => views::item_editor::view(self),
                 MainPage::Authenticator => views::authenticator::view(self),
                 MainPage::Sync => views::cloud_sync::view(self),
                 MainPage::UniversalImport => views::import_modal::view(self),
@@ -3868,7 +4185,6 @@ impl WssVaultApp {
 
         if let Some(modal) = self.active_modal {
             let modal_content: Element<'_, Message> = match modal {
-                ActiveModal::ItemEditor => views::item_editor::view(self),
                 ActiveModal::CommandPalette => views::command_palette::view(self),
             };
             let overlay = container(modal_content)
@@ -3980,9 +4296,10 @@ mod tests {
         let _ = app.update(Message::DismissToast);
         assert!(!app.needs_one_second_tick());
 
-        // 2. Open New Item modal -> create Login with password + TOTP
+        // 2. Open New Item inline pane -> create Login with password + TOTP
         let _ = app.update(Message::OpenNewItem(ItemType::Login));
-        assert_eq!(app.active_modal, Some(ActiveModal::ItemEditor));
+        assert_eq!(app.main_page, MainPage::ItemEditor);
+        assert_eq!(app.active_modal, None);
         let _ = app.update(Message::EditorTitleChanged("GitHub Prod".to_string()));
         let _ = app.update(Message::EditorUsernameChanged("alex".to_string()));
         let _ = app.update(Message::EditorPasswordChanged("SuperSecret!234".to_string()));
@@ -4331,7 +4648,8 @@ Stripe,https://dashboard.stripe.com,billing@wss.io,,StripePass!2,Payments,,Banki
 
         // Action 2: Add your first item -> saves 1 item -> Quick Start disappears seamlessly
         let _ = app.update(Message::OpenNewItem(ItemType::Login));
-        assert_eq!(app.active_modal, Some(ActiveModal::ItemEditor));
+        assert_eq!(app.main_page, MainPage::ItemEditor);
+        assert_eq!(app.active_modal, None);
         let _ = app.update(Message::EditorTitleChanged("Proton Mail".to_string()));
         let _ = app.update(Message::EditorUsernameChanged("alex@example.com".to_string()));
         let _ = app.update(Message::EditorPasswordChanged("StrongPass!99".to_string()));
@@ -4560,11 +4878,13 @@ Stripe,https://dashboard.stripe.com,billing@wss.io,,StripePass!2,Payments,,Banki
         std::fs::create_dir_all(&usb_dir).unwrap();
 
         let (mut app, _cmd) = WssVaultApp::new();
+        app.prefs = AppPreferences::default();
         let snap = app
             .vault
             .create_vault_file_with_kdf(&vault_path, "CorrectHorseBattery99!", test_kdf())
             .unwrap();
         let _ = app.update(Message::VaultOpened(Ok(snap)));
+        app.prefs = AppPreferences::default();
         let _ = app.update(Message::DismissToast);
 
         // Add a Login with TOTP so Workspace & Authenticator are both populated
@@ -5394,5 +5714,311 @@ Stripe,https://dashboard.stripe.com,billing@wss.io,,StripePass!2,Payments,,Banki
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_inline_item_editor_progressive_disclosure_unified_identifier_and_live_ui_scale() {
+        let dir = std::env::temp_dir().join(format!("wss-inline-editor-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let vault_path = dir.join("editor-test.wssvault");
+
+        let (mut app, _cmd) = WssVaultApp::new();
+        app.prefs = AppPreferences::default();
+        let snap = app
+            .vault
+            .create_vault_file_with_kdf(&vault_path, "CorrectHorseBattery99!", test_kdf())
+            .unwrap();
+        let _ = app.update(Message::VaultOpened(Ok(snap)));
+        app.prefs = AppPreferences::default();
+        let _ = app.update(Message::DismissToast);
+
+        // 1. Live UI Scale setting defaults to 1.0, updates immediately, and clamps safely
+        assert!((app.scale_factor() - 1.0).abs() < f64::EPSILON);
+        let _ = app.update(Message::SettingsUiScaleChanged(0.95));
+        assert!((app.scale_factor() - 0.95).abs() < f64::EPSILON);
+        let _ = app.update(Message::SettingsUiScaleChanged(1.10));
+        assert!((app.scale_factor() - 1.10).abs() < f64::EPSILON);
+        let _ = app.update(Message::SettingsUiScaleChanged(0.40));
+        assert!((app.scale_factor() - 0.85).abs() < f64::EPSILON);
+        let _ = app.update(Message::SettingsUiScaleChanged(2.50));
+        assert!((app.scale_factor() - 1.25).abs() < f64::EPSILON);
+        let _ = app.update(Message::SettingsUiScaleChanged(1.0));
+        assert!((app.scale_factor() - 1.0).abs() < f64::EPSILON);
+
+        // 2. Opening New Login renders inline (NO floating modal overlay!) with progressive sections collapsed
+        let _ = app.update(Message::OpenNewItem(ItemType::Login));
+        assert_eq!(app.main_page, MainPage::ItemEditor);
+        assert_eq!(app.active_modal, None);
+        {
+            let f = app.editor_form.as_ref().expect("editor form open");
+            assert!(!f.show_totp_section);
+            assert!(!f.show_recovery_section);
+            assert!(!f.show_notes_section);
+            assert!(!f.has_separate_email);
+        }
+
+        // Fill primary fields + expand all 3 progressive sections
+        let _ = app.update(Message::EditorTitleChanged("GitHub".to_string()));
+        let _ = app.update(Message::EditorUsernameChanged("octocat@example.com".to_string()));
+        let _ = app.update(Message::EditorPasswordChanged("StrongPass!99".to_string()));
+        let _ = app.update(Message::EditorUrlsChanged("https://github.com".to_string()));
+
+        let _ = app.update(Message::EditorToggleTotpSection(true));
+        let _ = app.update(Message::EditorLoginTotpChanged("JBSWY3DPEHPK3PXP".to_string()));
+        let _ = app.update(Message::EditorToggleRecoverySection(true));
+        let _ = app.update(Message::EditorRecoveryCodesChanged("9f4a-22c1 7b1e-88d4".to_string()));
+        let _ = app.update(Message::EditorToggleNotesSection(true));
+        let _ = app.update(Message::EditorNotesChanged("Primary code host".to_string()));
+        let _ = app.update(Message::EditorTagsChanged("work, dev".to_string()));
+
+        let _ = app.update(Message::EditorSave);
+        assert_eq!(app.main_page, MainPage::Workspace);
+        assert_eq!(app.active_modal, None);
+        assert!(app.editor_form.is_none());
+
+        // Verify unified email identifier & progressive fields persisted cleanly
+        let saved = app.selected_item().expect("saved item selected");
+        assert_eq!(saved.title, "GitHub");
+        assert_eq!(saved.notes, "Primary code host");
+        assert_eq!(saved.tags, vec!["dev", "work"]);
+        assert_eq!(saved.backup_codes.len(), 2);
+        match &saved.data {
+            ItemData::Login(l) => {
+                assert_eq!(l.email, "octocat@example.com");
+                assert!(l.username.is_empty());
+                assert_eq!(l.urls, vec!["https://github.com"]);
+                assert!(l.totp.is_some());
+            }
+            other => panic!("expected Login, got {other:?}"),
+        }
+
+        // 3. Editing that saved item auto-expands populated progressive sections!
+        let _ = app.update(Message::OpenEditSelectedItem);
+        assert_eq!(app.main_page, MainPage::ItemEditor);
+        assert_eq!(app.active_modal, None);
+        {
+            let f = app.editor_form.as_ref().expect("edit form open");
+            assert!(f.show_totp_section, "2FA section must auto-expand when item has TOTP");
+            assert!(
+                f.show_recovery_section,
+                "Recovery codes section must auto-expand when item has backup codes"
+            );
+            assert!(
+                f.show_notes_section,
+                "Notes & tags section must auto-expand when item has notes/tags"
+            );
+            assert!(!f.has_separate_email);
+            assert_eq!(f.username, "octocat@example.com");
+        }
+
+        // Removing recovery codes clears and collapses cleanly
+        let _ = app.update(Message::EditorToggleRecoverySection(false));
+        let _ = app.update(Message::EditorSave);
+        assert!(app.selected_item().unwrap().backup_codes.is_empty());
+
+        // 4. Editing a legacy item that had BOTH username AND email preserves both cleanly
+        let legacy_input = VaultItemInput {
+            vault_id: app.default_sub_vault_id(),
+            title: "Legacy Portal".to_string(),
+            favorite: false,
+            tags: Vec::new(),
+            notes: String::new(),
+            backup_codes: Vec::new(),
+            data: ItemData::Login(LoginData {
+                urls: vec!["https://legacy.example.com".to_string()],
+                username: "jsmith".to_string(),
+                email: "jsmith@example.com".to_string(),
+                password: "OldPassword!88".to_string(),
+                totp: None,
+            }),
+        };
+        let (legacy_item, snap2) = app.vault.create_item(legacy_input).unwrap();
+        app.apply_snapshot(snap2);
+        let _ = app.update(Message::SelectItem(legacy_item.id));
+        let _ = app.update(Message::OpenEditSelectedItem);
+        {
+            let f = app.editor_form.as_ref().expect("legacy edit form");
+            assert!(f.has_separate_email);
+            assert_eq!(f.username, "jsmith");
+            assert_eq!(f.email, "jsmith@example.com");
+            assert!(!f.show_totp_section);
+            assert!(!f.show_recovery_section);
+            assert!(!f.show_notes_section);
+        }
+        let _ = app.update(Message::EditorSave);
+        match &app.selected_item().unwrap().data {
+            ItemData::Login(l) => {
+                assert_eq!(l.username, "jsmith");
+                assert_eq!(l.email, "jsmith@example.com");
+            }
+            other => panic!("expected Login, got {other:?}"),
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Real `iced_tiny_skia` render verification for the full-pane Inline Item Editor (`New Login`):
+    /// - Persistent 226px Workspace Sidebar icons visible on left (no dimming modal overlay!)
+    /// - Non-collapsed grouped hairline card + Signal Yellow `Save` CTA in fixed top bar
+    /// - Generous right margin on scrollable canvas so scrollbar NEVER overlaps any input/button!
+    #[test]
+    fn test_inline_new_login_editor_tiny_skia_render_sidebar_cta_and_zero_scrollbar_overlap() {
+        use iced::advanced::layout::Limits;
+        use iced::advanced::renderer as adv_renderer;
+        use iced::advanced::widget::Tree;
+        use iced::{Background, Color, Pixels, Rectangle, Size, mouse};
+
+        let dir = std::env::temp_dir().join(format!("wss-inline-editor-skia-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let vault_path = dir.join("editor-skia.wssvault");
+
+        let (mut app, _cmd) = WssVaultApp::new();
+        app.prefs = AppPreferences::default();
+        let snap = app
+            .vault
+            .create_vault_file_with_kdf(&vault_path, "CorrectHorseBattery99!", test_kdf())
+            .unwrap();
+        let _ = app.update(Message::VaultOpened(Ok(snap)));
+        app.prefs = AppPreferences::default();
+        let _ = app.update(Message::DismissToast);
+
+        let _ = app.update(Message::OpenNewItem(ItemType::Login));
+        let _ = app.update(Message::EditorTitleChanged("GitHub".to_string()));
+        let _ = app.update(Message::EditorUsernameChanged("dev@example.com".to_string()));
+        let _ = app.update(Message::EditorPasswordChanged("k9#mP4!vQ2xR8wL".to_string()));
+        assert_eq!(app.main_page, MainPage::ItemEditor);
+        assert_eq!(app.active_modal, None);
+
+        let viewport_size = Size::new(1220.0, 780.0);
+        let viewport = Rectangle::with_size(viewport_size);
+        let color_close = |a: Color, b: Color| -> bool {
+            (a.r - b.r).abs() < 0.02 && (a.g - b.g).abs() < 0.02 && (a.b - b.b).abs() < 0.02
+        };
+
+        for (label, expand_all) in [("compact", false), ("expanded_scrollable", true)] {
+            if expand_all {
+                let _ = app.update(Message::EditorToggleGenerator);
+                let _ = app.update(Message::EditorToggleTotpSection(true));
+                let _ = app.update(Message::EditorToggleRecoverySection(true));
+                let _ = app.update(Message::EditorToggleNotesSection(true));
+            }
+
+            for mode in [ThemeMode::Dark, ThemeMode::Light] {
+                app.theme_mode = mode;
+
+                let mut renderer = iced::Renderer::new(crate::theme::FONT_SANS, Pixels(16.0));
+                let element = app.view();
+                let mut tree = Tree::new(element.as_widget());
+                let node = element.as_widget().layout(
+                    &mut tree,
+                    &renderer,
+                    &Limits::new(Size::ZERO, viewport_size),
+                );
+                let layout = iced::advanced::Layout::new(&node);
+                let theme = app.theme();
+                let p = mode.palette();
+                element.as_widget().draw(
+                    &tree,
+                    &mut renderer,
+                    &theme,
+                    &adv_renderer::Style {
+                        text_color: p.ink_primary(),
+                    },
+                    layout,
+                    mouse::Cursor::Unavailable,
+                    &viewport,
+                );
+
+                let mut sidebar_svgs = 0usize;
+                let mut editor_cards = 0usize;
+                let mut save_cta_found = false;
+                let mut max_editor_content_right: f32 = 0.0;
+
+                for layer in renderer.layers() {
+                    for img in &layer.images {
+                        let b = img.bounds();
+                        assert!(b.width >= 8.0 && b.height >= 8.0);
+                        if b.x < 226.0 {
+                            sidebar_svgs += 1;
+                        }
+                    }
+                    for (quad, bg) in &layer.quads {
+                        let b = quad.bounds;
+                        if let Background::Color(c) = *bg {
+                            // No dimmed full-window modal backdrop covering the sidebar
+                            assert!(
+                                !(b.x <= 1.0
+                                    && b.width >= viewport_size.width - 2.0
+                                    && b.height >= viewport_size.height - 2.0
+                                    && c.a < 0.99
+                                    && c.a > 0.05),
+                                "Inline editor ({label}, {mode:?}) must not render a dimmed modal backdrop!"
+                            );
+
+                            // Signal Yellow Save CTA in the fixed top bar
+                            if color_close(c, p.accent_cta())
+                                && b.x >= 226.0
+                                && b.y < 80.0
+                                && b.width >= 40.0
+                                && b.height >= 24.0
+                            {
+                                save_cta_found = true;
+                            }
+
+                            // Non-collapsed grouped hairline editor card inside the scrollable pane
+                            if color_close(c, p.surface())
+                                && b.x >= 226.0
+                                && b.y >= 60.0
+                                && b.width >= 400.0
+                                && b.height >= 160.0
+                            {
+                                editor_cards += 1;
+                            }
+
+                            // Track rightmost content quad inside the scrollable body (excluding full-pane canvas fill)
+                            if b.x >= 240.0
+                                && b.y >= 65.0
+                                && b.width < viewport_size.width - 240.0
+                                && c.a > 0.0
+                            {
+                                max_editor_content_right =
+                                    max_editor_content_right.max(b.x + b.width);
+                            }
+                        }
+                    }
+                }
+
+                assert!(
+                    sidebar_svgs >= 14,
+                    "Inline editor ({label}, {mode:?}) missing persistent Workspace Sidebar SVG icons (got {sidebar_svgs})"
+                );
+                assert!(
+                    editor_cards >= 1,
+                    "Inline editor ({label}, {mode:?}) grouped hairline card collapsed (got {editor_cards})"
+                );
+                assert!(
+                    save_cta_found,
+                    "Inline editor ({label}, {mode:?}) missing Signal Yellow Save CTA in top bar"
+                );
+                assert!(
+                    max_editor_content_right > 500.0
+                        && max_editor_content_right <= viewport_size.width - 24.0,
+                    "Inline editor ({label}, {mode:?}) content right edge {max_editor_content_right:.1} overlaps scrollbar zone (viewport width {:.1})",
+                    viewport_size.width
+                );
+
+                // Also rasterize a full tiny-skia frame cleanly without panic
+                let px = IncrementalSkiaHarness::render_fresh_full_frame(
+                    &app,
+                    1220,
+                    780,
+                    1.0,
+                    mouse::Cursor::Unavailable,
+                );
+                assert_eq!(px.len(), 1220 * 780 * 4);
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

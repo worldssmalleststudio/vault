@@ -1,5 +1,5 @@
 use iced::widget::{Space, button, column, container, horizontal_rule, row, scrollable, text, text_input};
-use iced::{Alignment, Element, Length};
+use iced::{Alignment, Element, Length, Padding};
 
 use wss_vault_core::vault::models::ItemType;
 
@@ -142,14 +142,14 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
             SidebarFilter::Favorites,
         ),
     ]
-    .spacing(2);
+    .spacing(3);
 
     // Vaults section (crisp vector SVG icons, ZERO dots!)
     let mut vaults_col = column![
         row![
             text("VAULTS")
-                .size(10)
-                .font(FONT_SEMIBOLD)
+                .size(10.5)
+                .font(FONT_MEDIUM)
                 .color(p.ink_muted()),
             Space::with_width(Length::Fill),
             button(ui_icon(
@@ -165,10 +165,10 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
             .style(ghost_button(mode))
             .on_press(Message::ToggleAddSubVault),
         ]
-        .padding([4, 8])
+        .padding([4, 10])
         .align_y(Alignment::Center),
     ]
-    .spacing(2);
+    .spacing(3);
 
     if app.adding_sub_vault {
         let mut icon_row_1 = row![].spacing(4).align_y(Alignment::Center);
@@ -264,7 +264,7 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         vaults_col = vaults_col.push(
             button(row_content)
                 .width(Length::Fill)
-                .padding([7, 9])
+                .padding([7, 10])
                 .style(nav_item_button(mode, active))
                 .on_press(Message::SelectFilter(SidebarFilter::SubVault(v.id.clone()))),
         );
@@ -307,6 +307,12 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     let scroll_nav = scrollable(
         column![categories, vaults_col]
             .spacing(12)
+            .padding(Padding {
+                top: 0.0,
+                right: 4.0,
+                bottom: 0.0,
+                left: 0.0,
+            })
             .width(Length::Fill),
     )
     .height(Length::Fill)
@@ -361,7 +367,7 @@ fn nav_row<'a>(
         .align_y(Alignment::Center),
     )
     .width(Length::Fill)
-    .padding([7, 9])
+    .padding([7, 10])
     .style(nav_item_button(mode, active))
     .on_press(Message::SelectFilter(filter))
     .into()

@@ -1,5 +1,5 @@
 use iced::widget::{button, column, container, horizontal_rule, row, scrollable, text, text_input};
-use iced::{Alignment, Element, Length};
+use iced::{Alignment, Element, Length, Padding};
 
 use wss_vault_core::vault::models::ItemType;
 
@@ -113,15 +113,20 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
             clipped_input(
                 mode,
                 text_input("Type a command or search vault items…", &app.palette_query)
-                    .size(13)
-                    .padding([10, 12])
+                    .size(12.5)
+                    .padding([9, 11])
                     .style(text_input_style(mode))
                     .on_input(Message::PaletteQueryChanged),
             ),
             horizontal_rule(1).style(hairline_rule(mode)),
-            scrollable(list)
-                .height(Length::Fill)
-                .style(scrollable_style(mode)),
+            scrollable(list.padding(Padding {
+                top: 0.0,
+                right: 10.0,
+                bottom: 0.0,
+                left: 0.0,
+            }))
+            .height(Length::Fill)
+            .style(scrollable_style(mode)),
         ]
         .spacing(10)
         .width(Length::Fill)

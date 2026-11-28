@@ -14,6 +14,7 @@ use crate::theme::{
 fn main() -> iced::Result {
     iced::application(WssVaultApp::title, WssVaultApp::update, WssVaultApp::view)
         .theme(WssVaultApp::theme)
+        .scale_factor(WssVaultApp::scale_factor)
         .subscription(WssVaultApp::subscription)
         .font(INTER_REGULAR_BYTES)
         .font(INTER_MEDIUM_BYTES)
