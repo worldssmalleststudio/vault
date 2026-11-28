@@ -13,7 +13,14 @@ static CLIPBOARD_GENERATION: AtomicU64 = AtomicU64::new(0);
 /// Copies a secret to the system clipboard and spawns a background timer that clears
 /// the clipboard after `clear_after_seconds` ONLY IF the clipboard still matches the
 /// copied secret (so anything the user copies afterward is never wiped).
+/// Passing `0` disables clipboard auto-clear ("Never").
 pub fn copy_secret_with_autoclear(secret: &str, clear_after_seconds: u32) -> Result<(), VaultError> {
+    copy_secret_with_auto_clear(secret, clear_after_seconds as u64)
+}
+
+/// Copies a secret to the system clipboard with configurable auto-clear timeout in seconds.
+/// Passing `0` leaves the clipboard untouched ("Never").
+pub fn copy_secret_with_auto_clear(secret: &str, clear_after_seconds: u64) -> Result<(), VaultError> {
     write_clipboard(secret)?;
 
     if clear_after_seconds == 0 {
@@ -22,7 +29,7 @@ pub fn copy_secret_with_autoclear(secret: &str, clear_after_seconds: u32) -> Res
 
     let gen = CLIPBOARD_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     let secret_copy = Zeroizing::new(secret.to_string());
-    let delay = Duration::from_secs(clear_after_seconds as u64);
+    let delay = Duration::from_secs(clear_after_seconds);
 
     thread::spawn(move || {
         thread::sleep(delay);

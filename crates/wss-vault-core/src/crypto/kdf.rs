@@ -36,6 +36,19 @@ impl KdfParams {
         }
     }
 
+    /// Fast interactive Argon2id parameters for in-memory Quick PIN wrapping only
+    /// (32 MiB memory, 2 iterations, 2 lanes — ~150ms, strictly RAM-only, 3-attempt cap).
+    pub fn quick_pin() -> Self {
+        Self {
+            algorithm: "argon2id".to_string(),
+            version: 0x13,
+            m_cost: 32_768,
+            t_cost: 2,
+            p_cost: 2,
+            output_len: KEY_LEN,
+        }
+    }
+
     #[cfg(test)]
     pub fn fast_for_tests() -> Self {
         Self {

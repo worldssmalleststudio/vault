@@ -29,7 +29,8 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         ("Settings", "Auto-lock, clipboard, passphrase", PaletteAction::OpenSettings),
         ("Toggle Website Favicons", "Opt-in online favicons for sites outside offline pack", PaletteAction::ToggleFavicons),
         ("Toggle Light / Dark Theme", "Porcelain Light ↔ Matte Carbon", PaletteAction::ToggleTheme),
-        ("Lock Vault", "Zeroize memory & lock immediately", PaletteAction::LockVault),
+        ("Lock Vault", "Quick Lock (if PIN set) or Full Lock", PaletteAction::LockVault),
+        ("Full Lock Vault", "Clear Quick PIN & require Master Passphrase", PaletteAction::FullLockVault),
     ];
 
     quick_actions.retain(|(title, desc, _)| {

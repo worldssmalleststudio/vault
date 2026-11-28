@@ -5,13 +5,18 @@ use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use chrono::Utc;
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::crypto::aead::{decrypt_with_passphrase, encrypt_with_key, encrypt_with_passphrase};
+use crate::crypto::aead::{
+    decrypt_with_key, decrypt_with_passphrase, encrypt_with_key, encrypt_with_passphrase,
+    generate_nonce, NONCE_LEN,
+};
 use crate::crypto::atomic_io::write_atomic_secure;
-use crate::crypto::kdf::{KdfParams, KEY_LEN, SALT_LEN};
+use crate::crypto::kdf::{derive_key, generate_salt, KdfParams, KEY_LEN, SALT_LEN};
 use crate::error::VaultError;
 use crate::otp::rfc::{generate_live_otp, OtpConfig};
 use crate::sync::config::{SyncConfig, SyncDestination};
@@ -100,8 +105,42 @@ impl VaultSession {
     }
 }
 
+pub const QUICK_PIN_MIN_DIGITS: usize = 6;
+pub const QUICK_PIN_MAX_ATTEMPTS: u8 = 3;
+const QUICK_PIN_AAD: &[u8] = b"wss-vault-quick-pin-v1";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuickPinStatus {
+    pub enabled: bool,
+    pub failed_attempts: u8,
+    pub max_attempts: u8,
+    pub remaining_attempts: u8,
+}
+
+/// Strictly RAM-only Quick PIN key wrapper. NEVER serialized or written to disk.
+/// Drops and zeroizes all key material on Full Lock, 3 wrong PIN attempts, or process exit.
+struct QuickPinLockState {
+    file_path: PathBuf,
+    salt: [u8; SALT_LEN],
+    nonce: [u8; NONCE_LEN],
+    kdf_params: KdfParams,
+    wrapped_master_key: Vec<u8>,
+    failed_attempts: u8,
+    max_attempts: u8,
+}
+
+impl Drop for QuickPinLockState {
+    fn drop(&mut self) {
+        self.salt.zeroize();
+        self.nonce.zeroize();
+        self.wrapped_master_key.zeroize();
+        self.failed_attempts = 0;
+    }
+}
+
 pub struct VaultManager {
     session: Mutex<Option<VaultSession>>,
+    quick_pin: Mutex<Option<QuickPinLockState>>,
 }
 
 impl Default for VaultManager {
@@ -114,6 +153,7 @@ impl VaultManager {
     pub fn new() -> Self {
         Self {
             session: Mutex::new(None),
+            quick_pin: Mutex::new(None),
         }
     }
 
@@ -121,6 +161,14 @@ impl VaultManager {
         self.session
             .lock()
             .map_err(|_| VaultError::Crypto("Vault state mutex poisoned".to_string()))
+    }
+
+    fn lock_quick_pin(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, Option<QuickPinLockState>>, VaultError> {
+        self.quick_pin
+            .lock()
+            .map_err(|_| VaultError::Crypto("Quick PIN state mutex poisoned".to_string()))
     }
 
     pub fn get_snapshot(&self) -> Result<VaultSnapshot, VaultError> {
@@ -142,7 +190,14 @@ impl VaultManager {
         Ok(())
     }
 
-    /// Checks whether the idle timer has expired; if so, drops & zeroizes session and returns true.
+    /// Returns elapsed idle duration since the last recorded user interaction, if unlocked.
+    pub fn last_activity_elapsed(&self) -> Option<Duration> {
+        let guard = self.session.lock().ok()?;
+        guard.as_ref().map(|s| s.last_activity.elapsed())
+    }
+
+    /// Checks whether the idle timer has expired; if so, drops & zeroizes the decrypted
+    /// session (preserving RAM-only Quick PIN state if enabled) and returns true.
     pub fn check_auto_lock(&self) -> bool {
         let Ok(mut guard) = self.session.lock() else {
             return false;
@@ -158,10 +213,251 @@ impl VaultManager {
         false
     }
 
+    /// Checks whether the idle timer has expired against an explicit timeout in seconds
+    /// (`0` = never lock). If expired, drops & zeroizes the decrypted session (preserving
+    /// RAM-only Quick PIN state if enabled) and returns true.
+    pub fn check_auto_lock_seconds(&self, timeout_seconds: u32) -> bool {
+        if timeout_seconds == 0 {
+            return false;
+        }
+        let Ok(mut guard) = self.session.lock() else {
+            return false;
+        };
+        if let Some(session) = guard.as_ref() {
+            if session.last_activity.elapsed() >= Duration::from_secs(timeout_seconds as u64) {
+                *guard = None;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Full Lock: zeroizes and drops BOTH the decrypted vault session AND any in-memory Quick PIN.
+    /// Strictly requires the Master Passphrase to unlock next.
     pub fn lock(&self) -> Result<(), VaultError> {
-        let mut guard = self.lock_session()?;
-        *guard = None;
+        self.full_lock()
+    }
+
+    /// Full Lock: zeroizes and drops BOTH the decrypted vault session AND any in-memory Quick PIN.
+    pub fn full_lock(&self) -> Result<(), VaultError> {
+        {
+            let mut guard = self.lock_session()?;
+            *guard = None;
+        }
+        {
+            let mut pin_guard = self.lock_quick_pin()?;
+            *pin_guard = None;
+        }
         Ok(())
+    }
+
+    /// Quick Lock: zeroizes and drops the decrypted `VaultDocument` & plaintext master key from RAM,
+    /// keeping ONLY the Argon2id + XChaCha20-Poly1305 `QuickPinLockState` in RAM (if enabled).
+    /// Returns `true` if locked in Quick PIN mode, `false` if no Quick PIN is configured.
+    pub fn quick_lock(&self) -> Result<bool, VaultError> {
+        {
+            let mut guard = self.lock_session()?;
+            *guard = None;
+        }
+        let pin_guard = self.lock_quick_pin()?;
+        Ok(pin_guard.is_some())
+    }
+
+    /// Enables or updates the RAM-only Quick PIN (6+ ASCII digits) using fast interactive Argon2id.
+    /// NEVER writes the PIN or wrapped key to `prefs.json` or `.wssvault`.
+    pub fn set_quick_pin(&self, pin: &str) -> Result<(), VaultError> {
+        self.set_quick_pin_with_kdf(pin, KdfParams::quick_pin())
+    }
+
+    pub fn set_quick_pin_with_kdf(&self, pin: &str, kdf_params: KdfParams) -> Result<(), VaultError> {
+        let trimmed = pin.trim();
+        if trimmed.len() < QUICK_PIN_MIN_DIGITS || !trimmed.chars().all(|c| c.is_ascii_digit()) {
+            return Err(VaultError::Validation(format!(
+                "Quick PIN must be at least {QUICK_PIN_MIN_DIGITS} digits (0-9)."
+            )));
+        }
+
+        let (file_path, master_key, passphrase) = {
+            let mut guard = self.lock_session()?;
+            let session = guard.as_mut().ok_or(VaultError::Locked)?;
+            session.last_activity = Instant::now();
+            (
+                session.file_path.clone(),
+                session.master_key.clone(),
+                session.passphrase.clone(),
+            )
+        };
+
+        let salt = generate_salt();
+        let nonce_bytes = generate_nonce();
+        let wrapping_key = derive_key(trimmed, &salt, &kdf_params)?;
+
+        let mut payload = Zeroizing::new(Vec::with_capacity(KEY_LEN + passphrase.len()));
+        payload.extend_from_slice(master_key.as_ref());
+        payload.extend_from_slice(passphrase.as_bytes());
+
+        let cipher = XChaCha20Poly1305::new(wrapping_key.as_ref().into());
+        let nonce = XNonce::from_slice(&nonce_bytes);
+        let wrapped_master_key = cipher
+            .encrypt(
+                nonce,
+                Payload {
+                    msg: payload.as_slice(),
+                    aad: QUICK_PIN_AAD,
+                },
+            )
+            .map_err(|_| VaultError::Crypto("Failed to seal Quick PIN key material".to_string()))?;
+
+        let mut pin_guard = self.lock_quick_pin()?;
+        *pin_guard = Some(QuickPinLockState {
+            file_path,
+            salt,
+            nonce: nonce_bytes,
+            kdf_params,
+            wrapped_master_key,
+            failed_attempts: 0,
+            max_attempts: QUICK_PIN_MAX_ATTEMPTS,
+        });
+        Ok(())
+    }
+
+    /// Disables Quick PIN and immediately zeroizes its RAM-only wrapped key state.
+    pub fn disable_quick_pin(&self) -> Result<(), VaultError> {
+        let mut pin_guard = self.lock_quick_pin()?;
+        *pin_guard = None;
+        Ok(())
+    }
+
+    pub fn is_quick_pin_enabled(&self) -> bool {
+        self.quick_pin
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false)
+    }
+
+    pub fn quick_pin_status(&self) -> QuickPinStatus {
+        let Ok(guard) = self.quick_pin.lock() else {
+            return QuickPinStatus {
+                enabled: false,
+                failed_attempts: 0,
+                max_attempts: QUICK_PIN_MAX_ATTEMPTS,
+                remaining_attempts: 0,
+            };
+        };
+        match guard.as_ref() {
+            Some(st) => QuickPinStatus {
+                enabled: true,
+                failed_attempts: st.failed_attempts,
+                max_attempts: st.max_attempts,
+                remaining_attempts: st.max_attempts.saturating_sub(st.failed_attempts),
+            },
+            None => QuickPinStatus {
+                enabled: false,
+                failed_attempts: 0,
+                max_attempts: QUICK_PIN_MAX_ATTEMPTS,
+                remaining_attempts: 0,
+            },
+        }
+    }
+
+    /// Unlocks a Quick-Locked vault using the RAM-only Quick PIN.
+    /// Security invariant: after 3 wrong PIN attempts, immediately zeroizes & drops
+    /// `QuickPinLockState` and forces Master Passphrase unlock.
+    pub fn unlock_with_quick_pin(&self, pin: &str) -> Result<VaultSnapshot, VaultError> {
+        let trimmed = pin.trim();
+        let (file_path, salt, nonce_bytes, kdf_params, wrapped_master_key) = {
+            let guard = self.lock_quick_pin()?;
+            let st = guard.as_ref().ok_or_else(|| {
+                VaultError::Validation(
+                    "Quick PIN is not active. Unlock with your master passphrase.".to_string(),
+                )
+            })?;
+            (
+                st.file_path.clone(),
+                st.salt,
+                st.nonce,
+                st.kdf_params.clone(),
+                st.wrapped_master_key.clone(),
+            )
+        };
+
+        let wrapping_key = derive_key(trimmed, &salt, &kdf_params)?;
+        let cipher = XChaCha20Poly1305::new(wrapping_key.as_ref().into());
+        let nonce = XNonce::from_slice(&nonce_bytes);
+        let decrypted = cipher.decrypt(
+            nonce,
+            Payload {
+                msg: wrapped_master_key.as_slice(),
+                aad: QUICK_PIN_AAD,
+            },
+        );
+
+        let plaintext = match decrypted {
+            Ok(pt) if pt.len() >= KEY_LEN => Zeroizing::new(pt),
+            _ => {
+                let mut pin_guard = self.lock_quick_pin()?;
+                if let Some(st) = pin_guard.as_mut() {
+                    st.failed_attempts = st.failed_attempts.saturating_add(1);
+                    if st.failed_attempts >= st.max_attempts {
+                        *pin_guard = None;
+                        return Err(VaultError::Validation(
+                            "Too many wrong PIN attempts — Quick PIN cleared. Enter your master passphrase to unlock."
+                                .to_string(),
+                        ));
+                    }
+                    let rem = st.max_attempts.saturating_sub(st.failed_attempts);
+                    return Err(VaultError::Validation(format!(
+                        "Incorrect Quick PIN ({rem} {} remaining).",
+                        if rem == 1 { "attempt" } else { "attempts" }
+                    )));
+                }
+                return Err(VaultError::Validation(
+                    "Quick PIN is not active. Unlock with your master passphrase.".to_string(),
+                ));
+            }
+        };
+
+        let mut raw_key = Zeroizing::new([0u8; KEY_LEN]);
+        raw_key.copy_from_slice(&plaintext[..KEY_LEN]);
+        let passphrase_str = String::from_utf8(plaintext[KEY_LEN..].to_vec())
+            .map_err(|_| VaultError::Crypto("Corrupted Quick PIN session payload".to_string()))?;
+        let passphrase = Zeroizing::new(passphrase_str);
+
+        if !file_path.exists() {
+            return Err(VaultError::NotFound(format!(
+                "Vault file does not exist: {}",
+                file_path.display()
+            )));
+        }
+
+        let raw = fs::read(&file_path)?;
+        let (header, doc_bytes) = decrypt_with_key(&raw, &raw_key)?;
+        let env_salt = header.decode_salt()?;
+        let document: VaultDocument = serde_json::from_slice(&doc_bytes).map_err(|e| {
+            VaultError::InvalidFormat(format!("Decrypted vault JSON is malformed: {e}"))
+        })?;
+
+        let session = VaultSession {
+            file_path,
+            master_key: raw_key,
+            passphrase,
+            salt: env_salt,
+            kdf_params: header.kdf,
+            document,
+            last_activity: Instant::now(),
+        };
+        let snap = session.snapshot();
+        {
+            let mut guard = self.lock_session()?;
+            *guard = Some(session);
+        }
+        {
+            let mut pin_guard = self.lock_quick_pin()?;
+            if let Some(st) = pin_guard.as_mut() {
+                st.failed_attempts = 0;
+            }
+        }
+        Ok(snap)
     }
 
     pub fn create_vault_file_with_kdf(
@@ -193,8 +489,14 @@ impl VaultManager {
             last_activity: Instant::now(),
         };
         let snap = session.snapshot();
-        let mut guard = self.lock_session()?;
-        *guard = Some(session);
+        {
+            let mut guard = self.lock_session()?;
+            *guard = Some(session);
+        }
+        {
+            let mut pin_guard = self.lock_quick_pin()?;
+            *pin_guard = None;
+        }
         Ok(snap)
     }
 
@@ -230,8 +532,20 @@ impl VaultManager {
             last_activity: Instant::now(),
         };
         let snap = session.snapshot();
-        let mut guard = self.lock_session()?;
-        *guard = Some(session);
+        {
+            let mut guard = self.lock_session()?;
+            *guard = Some(session);
+        }
+        {
+            let mut pin_guard = self.lock_quick_pin()?;
+            if let Some(st) = pin_guard.as_mut() {
+                if st.file_path != path {
+                    *pin_guard = None;
+                } else {
+                    st.failed_attempts = 0;
+                }
+            }
+        }
         Ok(snap)
     }
 
@@ -246,34 +560,42 @@ impl VaultManager {
             ));
         }
 
-        let mut guard = self.lock_session()?;
-        let session = guard.as_mut().ok_or(VaultError::Locked)?;
+        let snap = {
+            let mut guard = self.lock_session()?;
+            let session = guard.as_mut().ok_or(VaultError::Locked)?;
 
-        // Verify current passphrase by deriving with current salt & comparing in constant time
-        let candidate =
-            crate::crypto::kdf::derive_key(current_passphrase, &session.salt, &session.kdf_params)?;
-        use subtle::ConstantTimeEq;
-        if candidate.as_ref().ct_eq(session.master_key.as_ref()).unwrap_u8() != 1 {
-            return Err(VaultError::DecryptionFailed);
+            // Verify current passphrase by deriving with current salt & comparing in constant time
+            let candidate =
+                crate::crypto::kdf::derive_key(current_passphrase, &session.salt, &session.kdf_params)?;
+            use subtle::ConstantTimeEq;
+            if candidate.as_ref().ct_eq(session.master_key.as_ref()).unwrap_u8() != 1 {
+                return Err(VaultError::DecryptionFailed);
+            }
+
+            let now = Utc::now().to_rfc3339();
+            session.document.updated_at = now.clone();
+            session.document.sync_revision = session.document.sync_revision.saturating_add(1);
+            let plaintext = Zeroizing::new(serde_json::to_vec(&session.document)?);
+            let (envelope, _header, new_key, new_salt) = encrypt_with_passphrase(
+                new_passphrase,
+                &session.kdf_params,
+                &session.document.vault_file_id,
+                &now,
+                &plaintext,
+            )?;
+            write_atomic_secure(&session.file_path, &envelope)?;
+            session.master_key = new_key;
+            session.passphrase = Zeroizing::new(new_passphrase.to_string());
+            session.salt = new_salt;
+            session.last_activity = Instant::now();
+            session.snapshot()
+        };
+        // Master key rotated — clear any stale RAM-only Quick PIN wrapper immediately.
+        {
+            let mut pin_guard = self.lock_quick_pin()?;
+            *pin_guard = None;
         }
-
-        let now = Utc::now().to_rfc3339();
-        session.document.updated_at = now.clone();
-        session.document.sync_revision = session.document.sync_revision.saturating_add(1);
-        let plaintext = Zeroizing::new(serde_json::to_vec(&session.document)?);
-        let (envelope, _header, new_key, new_salt) = encrypt_with_passphrase(
-            new_passphrase,
-            &session.kdf_params,
-            &session.document.vault_file_id,
-            &now,
-            &plaintext,
-        )?;
-        write_atomic_secure(&session.file_path, &envelope)?;
-        session.master_key = new_key;
-        session.passphrase = Zeroizing::new(new_passphrase.to_string());
-        session.salt = new_salt;
-        session.last_activity = Instant::now();
-        Ok(session.snapshot())
+        Ok(snap)
     }
 
     pub fn update_settings(&self, settings: VaultSettings) -> Result<VaultSnapshot, VaultError> {
@@ -281,7 +603,11 @@ impl VaultManager {
         let session = guard.as_mut().ok_or(VaultError::Locked)?;
         session.document.settings = VaultSettings {
             auto_lock_minutes: settings.auto_lock_minutes,
-            clipboard_clear_seconds: settings.clipboard_clear_seconds.clamp(5, 120),
+            clipboard_clear_seconds: if settings.clipboard_clear_seconds == 0 {
+                0
+            } else {
+                settings.clipboard_clear_seconds.clamp(5, 300)
+            },
             default_vault_id: settings.default_vault_id,
         };
         session.save()?;
@@ -755,9 +1081,8 @@ impl VaultManager {
     // --- Live OTP & Bulk Import ---
 
     pub fn get_live_otps(&self, unix_time: Option<u64>) -> Result<Vec<LiveOtpEntry>, VaultError> {
-        let mut guard = self.lock_session()?;
-        let session = guard.as_mut().ok_or(VaultError::Locked)?;
-        session.last_activity = Instant::now();
+        let guard = self.lock_session()?;
+        let session = guard.as_ref().ok_or(VaultError::Locked)?;
 
         let mut entries = Vec::new();
         for item in &session.document.items {
@@ -1249,8 +1574,14 @@ impl VaultManager {
             last_activity: Instant::now(),
         };
         let snap = session.snapshot();
-        let mut guard = self.lock_session()?;
-        *guard = Some(session);
+        {
+            let mut guard = self.lock_session()?;
+            *guard = Some(session);
+        }
+        {
+            let mut pin_guard = self.lock_quick_pin()?;
+            *pin_guard = None;
+        }
         Ok(snap)
     }
 }

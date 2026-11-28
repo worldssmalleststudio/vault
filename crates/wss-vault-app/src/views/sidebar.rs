@@ -3,13 +3,13 @@ use iced::{Alignment, Element, Length, Padding};
 
 use wss_vault_core::vault::models::ItemType;
 
-use crate::app::{MainPage, Message, SidebarFilter, WssVaultApp};
+use crate::app::{ActiveModal, MainPage, Message, SidebarFilter, WssVaultApp};
 use crate::icons::{UiIcon, VAULT_ICON_CHOICES, ui_icon, vault_icon};
 use crate::theme::{
     FONT_MEDIUM, FONT_MONO, FONT_SANS, FONT_SEMIBOLD, ThemeMode, chip_button,
-    elevated_card_container, ghost_button, hairline_rule, mini_chip_container, nav_item_button,
-    primary_button, scrollable_style, sidebar_container, sync_card_button, text_input_style,
-    with_alpha,
+    elevated_card_container, ghost_button, hairline_rule, lock_footer_button, mini_chip_container,
+    nav_item_button, primary_button, scrollable_style, sidebar_container, sync_card_button,
+    text_input_style, with_alpha,
 };
 use crate::views::{brand_svg, clipped_input, format_relative_sync_time};
 
@@ -238,7 +238,7 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
             p.ink_secondary()
         };
 
-        let mut row_content = row![
+        let row_content = row![
             vault_icon(&v.icon, 14.0, ico_color),
             text(&v.name)
                 .size(12.5)
@@ -252,15 +252,6 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         .spacing(9)
         .align_y(Alignment::Center);
 
-        if app.snapshot.vaults.len() > 1 && active {
-            row_content = row_content.push(
-                button(ui_icon(UiIcon::Close, 11.0, p.ink_muted()))
-                    .padding([1, 3])
-                    .style(ghost_button(mode))
-                    .on_press(Message::DeleteSubVault(v.id.clone())),
-            );
-        }
-
         vaults_col = vaults_col.push(
             button(row_content)
                 .width(Length::Fill)
@@ -273,36 +264,66 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     // Quiet, compact Icon-based Sync Card (ZERO dots!)
     let sync_card = build_sync_footer_card(app);
 
-    // Bottom utility bar: Import, Backup, Settings, Lock — all with crisp icons
-    let bottom_bar_top = row![
-        util_btn(
+    // Clean, airy full-width utility stack matching the Workspace Sidebar nav style
+    let utility_stack = column![
+        util_nav_row(
             mode,
             UiIcon::Import,
             "Import",
-            app.main_page == MainPage::UniversalImport,
+            app.active_modal == Some(ActiveModal::UniversalImport),
             Message::OpenUniversalImportModal,
         ),
-        util_btn(
+        util_nav_row(
             mode,
             UiIcon::Backup,
-            "Backup",
-            app.main_page == MainPage::ExportBackup,
+            "Export & Backup",
+            app.active_modal == Some(ActiveModal::ExportBackup),
             Message::OpenExportBackupModal,
         ),
-    ]
-    .spacing(4);
-
-    let bottom_bar_low = row![
-        util_btn(
+        util_nav_row(
             mode,
             UiIcon::Settings,
             "Settings",
-            app.main_page == MainPage::Settings,
+            app.active_modal == Some(ActiveModal::Settings),
             Message::OpenSettingsModal,
         ),
-        util_btn(mode, UiIcon::Lock, "Lock", false, Message::LockVault),
     ]
-    .spacing(4);
+    .spacing(3)
+    .width(Length::Fill);
+
+    // Distinct, misclick-safe Lock button separated by a 1px hairline divider + extra breathing room
+    let lock_label = if app.vault.is_quick_pin_enabled() {
+        "Quick Lock"
+    } else {
+        "Lock Vault"
+    };
+    let lock_section = column![
+        Space::with_height(Length::Fixed(2.0)),
+        horizontal_rule(1).style(hairline_rule(mode)),
+        Space::with_height(Length::Fixed(4.0)),
+        button(
+            row![
+                ui_icon(UiIcon::Lock, 13.5, p.ink_primary()),
+                text(lock_label)
+                    .size(12.5)
+                    .font(FONT_MEDIUM)
+                    .color(p.ink_primary())
+                    .width(Length::Fill),
+                text("Ctrl+L")
+                    .size(10)
+                    .font(FONT_MONO)
+                    .color(p.ink_muted()),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([8, 10])
+        .style(lock_footer_button(mode))
+        .on_press(Message::LockVault),
+    ]
+    .spacing(2)
+    .width(Length::Fill);
 
     let scroll_nav = scrollable(
         column![categories, vaults_col]
@@ -323,9 +344,10 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
             header,
             scroll_nav,
             sync_card,
-            column![bottom_bar_top, bottom_bar_low].spacing(3),
+            utility_stack,
+            lock_section,
         ]
-        .spacing(10)
+        .spacing(8)
         .width(Length::Fill)
         .height(Length::Fill),
     )
@@ -377,7 +399,7 @@ fn build_sync_footer_card(app: &WssVaultApp) -> Element<'_, Message> {
     let mode = app.theme_mode;
     let p = mode.palette();
     let st = &app.sync_status;
-    let is_active = app.main_page == MainPage::Sync;
+    let is_active = app.active_modal == Some(ActiveModal::Sync);
 
     let time_label = if st.syncing {
         "Syncing…".to_string()
@@ -535,7 +557,7 @@ fn build_sync_footer_card(app: &WssVaultApp) -> Element<'_, Message> {
     .into()
 }
 
-fn util_btn<'a>(
+fn util_nav_row<'a>(
     mode: ThemeMode,
     icon: UiIcon,
     label: &'a str,
@@ -551,14 +573,17 @@ fn util_btn<'a>(
 
     button(
         row![
-            ui_icon(icon, 13.0, tint),
-            text(label).size(11.5).font(FONT_MEDIUM),
+            ui_icon(icon, 14.0, tint),
+            text(label)
+                .size(12.5)
+                .font(FONT_MEDIUM)
+                .width(Length::Fill),
         ]
-        .spacing(6)
+        .spacing(9)
         .align_y(Alignment::Center),
     )
     .width(Length::Fill)
-    .padding([6, 8])
+    .padding([7, 10])
     .style(nav_item_button(mode, active))
     .on_press(msg)
     .into()

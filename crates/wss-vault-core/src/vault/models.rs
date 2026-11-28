@@ -11,10 +11,10 @@ pub const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024; // 10 MiB
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct VaultSettings {
-    /// Auto-lock idle timeout in minutes. 0 means never. Default: 5.
+    /// Auto-lock idle timeout in minutes. 0 means never. Default: 15.
     #[serde(default = "default_auto_lock_minutes")]
     pub auto_lock_minutes: u32,
-    /// Clipboard auto-clear timeout in seconds. Default: 20.
+    /// Clipboard auto-clear timeout in seconds. 0 means never. Default: 20.
     #[serde(default = "default_clipboard_clear_seconds")]
     pub clipboard_clear_seconds: u32,
     #[serde(default)]
@@ -22,7 +22,7 @@ pub struct VaultSettings {
 }
 
 fn default_auto_lock_minutes() -> u32 {
-    5
+    15
 }
 
 fn default_clipboard_clear_seconds() -> u32 {

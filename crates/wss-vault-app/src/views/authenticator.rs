@@ -18,7 +18,12 @@ use crate::views::{clipped_input, format_otp_code, otp_entry_badge};
 pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     let mode = app.theme_mode;
     let p = mode.palette();
-    let clear_secs = app.snapshot.settings.clipboard_clear_seconds;
+    let clear_secs = app.prefs.clipboard_clear_seconds;
+    let subtitle = if clear_secs == 0 {
+        "Click Copy on any card · clipboard auto-clear off".to_string()
+    } else {
+        format!("Click Copy on any card · clears clipboard in {clear_secs}s")
+    };
 
     let header = row![
         column![
@@ -26,11 +31,9 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
                 .size(18)
                 .font(FONT_SEMIBOLD)
                 .color(p.ink_primary()),
-            text(format!(
-                "Click Copy on any card · clears clipboard in {clear_secs}s"
-            ))
-            .size(12.5)
-            .color(p.ink_secondary()),
+            text(subtitle)
+                .size(12.5)
+                .color(p.ink_secondary()),
         ]
         .spacing(3)
         .width(Length::Fill),

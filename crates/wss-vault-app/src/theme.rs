@@ -514,7 +514,7 @@ pub fn modal_card_container(mode: ThemeMode) -> impl Fn(&Theme) -> container::St
         border: Border {
             color: p.border_strong(),
             width: 1.0,
-            radius: Radius::from(12.0),
+            radius: Radius::from(14.0),
         },
         // Keep shadow disabled on iced_tiny_skia 0.13: Engine::draw_quad composites
         // drop shadows with clip_mask = None, which double-darkens the modal interior
@@ -523,14 +523,30 @@ pub fn modal_card_container(mode: ThemeMode) -> impl Fn(&Theme) -> container::St
     }
 }
 
+/// Centered workflow modal dialog shell (`14px` radius, `1px` border_strong, canvas background
+/// so nested hairline `card_container` cards retain crisp Direction 1 surface contrast).
+pub fn modal_dialog_container(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    let p = mode.palette();
+    move |_| container::Style {
+        text_color: Some(p.ink_primary()),
+        background: Some(Background::Color(p.canvas())),
+        border: Border {
+            color: p.border_strong(),
+            width: 1.0,
+            radius: Radius::from(14.0),
+        },
+        shadow: Shadow::default(),
+    }
+}
+
 pub fn modal_backdrop(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
     let alpha = match mode {
         ThemeMode::Dark => 0.68,
-        ThemeMode::Light => 0.36,
+        ThemeMode::Light => 0.42,
     };
     move |_| container::Style {
         text_color: None,
-        background: Some(Background::Color(with_alpha(hex_color("#141416"), alpha))),
+        background: Some(Background::Color(Color::from_rgba8(10, 10, 12, alpha))),
         border: Border::default(),
         shadow: Shadow::default(),
     }
@@ -901,6 +917,84 @@ pub fn star_toggle_button(
             } else {
                 p.ink_secondary()
             },
+            border: Border {
+                color: border_col,
+                width: 1.0,
+                radius: Radius::from(8.0),
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+/// Full-row click-to-copy button inside grouped hairline field cards (Proton Pass style).
+/// Uses calm Direction 1 hover tint (`#202024` Dark / `#F2F2EE` Light) with zero border so
+/// crisp `1px` dividers between rows stay intact.
+pub fn field_row_button(mode: ThemeMode) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let p = mode.palette();
+    let hover_bg = match mode {
+        ThemeMode::Dark => hex_color("#202024"),
+        ThemeMode::Light => hex_color("#F2F2EE"),
+    };
+    move |_, status| {
+        let bg = match status {
+            button::Status::Active | button::Status::Disabled => Color::TRANSPARENT,
+            button::Status::Hovered => hover_bg,
+            button::Status::Pressed => p.hover(),
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: p.ink_primary(),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: Radius::from(0.0),
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+/// Click-to-copy One-Time Code card button with Direction 1 hover tint.
+pub fn otp_card_button(mode: ThemeMode) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let p = mode.palette();
+    let hover_bg = match mode {
+        ThemeMode::Dark => hex_color("#202024"),
+        ThemeMode::Light => hex_color("#F2F2EE"),
+    };
+    move |_, status| {
+        let (bg, border_col) = match status {
+            button::Status::Active | button::Status::Disabled => (p.surface(), p.border_subtle()),
+            button::Status::Hovered => (hover_bg, p.border_strong()),
+            button::Status::Pressed => (p.hover(), p.border_strong()),
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: p.ink_primary(),
+            border: Border {
+                color: border_col,
+                width: 1.0,
+                radius: Radius::from(12.0),
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+/// Distinct, misclick-safe Lock / Quick Lock button at the very bottom of the Workspace Sidebar.
+pub fn lock_footer_button(mode: ThemeMode) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let p = mode.palette();
+    move |_, status| {
+        let (bg, border_col, text_col) = match status {
+            button::Status::Active => (p.surface(), p.border_subtle(), p.ink_primary()),
+            button::Status::Hovered | button::Status::Pressed => {
+                (p.elevated(), p.border_strong(), p.ink_primary())
+            }
+            button::Status::Disabled => (p.surface(), p.border_subtle(), p.ink_muted()),
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: text_col,
             border: Border {
                 color: border_col,
                 width: 1.0,

@@ -2,7 +2,7 @@ use iced::widget::{
     Space, button, checkbox, column, container, horizontal_rule, progress_bar, row, scrollable,
     text, text_input, vertical_rule,
 };
-use iced::{Alignment, Element, Length, Padding};
+use iced::{Alignment, Element, Length};
 
 use wss_vault_core::crypto::password_gen::evaluate_password_strength;
 use wss_vault_core::otp::rfc::{OtpAlgorithm, OtpType};
@@ -12,14 +12,14 @@ use crate::app::{ItemEditorForm, Message, WssVaultApp};
 use crate::icons::{UiIcon, ui_icon, vault_icon};
 use crate::theme::{
     FONT_MEDIUM, FONT_MONO, FONT_SEMIBOLD, ThemeMode, add_chip_button, bare_input_style,
-    canvas_container, card_container, checkbox_style, chip_button, danger_button,
-    elevated_card_container, hairline_rule, inline_action_button, link_button, primary_button,
+    card_container, checkbox_style, chip_button, danger_button, elevated_card_container,
+    ghost_button, hairline_rule, inline_action_button, link_button, primary_button,
     scrollable_style, secondary_button, segmented_bar_container, segmented_item_button,
     star_toggle_button, strength_bar_style, surface_button, text_input_style,
 };
 use crate::views::{
-    SECRET_INPUT_LINE_HEIGHT, clipped_bare_input, clipped_input, error_banner, field_label,
-    redraw_guarded,
+    SECRET_INPUT_LINE_HEIGHT, centered_modal_shell, clipped_bare_input, clipped_input,
+    error_banner, field_label, redraw_guarded,
 };
 
 pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
@@ -31,72 +31,52 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
 
     let heading = editor_heading(f.item_type, f.editing_item_id.is_some());
 
-    // Fixed top bar (padding [14, 26], 1px bottom hairline rule)
-    let top_bar = container(
+    let header_content = row![
+        text(heading)
+            .size(16)
+            .font(FONT_SEMIBOLD)
+            .color(p.ink_primary())
+            .width(Length::Fill),
         row![
-            row![
-                button(
-                    container(ui_icon(UiIcon::Back, 13.0, p.ink_secondary()))
-                        .width(Length::Fixed(28.0))
-                        .height(Length::Fixed(28.0))
-                        .align_x(Alignment::Center)
-                        .align_y(Alignment::Center),
-                )
-                .padding(0)
+            button(
+                container(ui_icon(
+                    if f.favorite {
+                        UiIcon::StarFilled
+                    } else {
+                        UiIcon::Star
+                    },
+                    14.0,
+                    if f.favorite {
+                        p.accent_highlight()
+                    } else {
+                        p.ink_secondary()
+                    },
+                ))
+                .width(Length::Fixed(30.0))
+                .height(Length::Fixed(30.0))
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+            )
+            .padding(0)
+            .style(star_toggle_button(mode, f.favorite))
+            .on_press(Message::EditorFavoriteToggled(!f.favorite)),
+            button(text("Cancel").size(12).font(FONT_MEDIUM))
+                .padding([7, 12])
                 .style(surface_button(mode, false))
                 .on_press(Message::CloseModal),
-                text(heading)
-                    .size(15)
-                    .font(FONT_SEMIBOLD)
-                    .color(p.ink_primary()),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center)
-            .width(Length::Fill),
-            row![
-                button(
-                    container(ui_icon(
-                        if f.favorite {
-                            UiIcon::StarFilled
-                        } else {
-                            UiIcon::Star
-                        },
-                        14.0,
-                        if f.favorite {
-                            p.accent_highlight()
-                        } else {
-                            p.ink_secondary()
-                        },
-                    ))
-                    .width(Length::Fixed(30.0))
-                    .height(Length::Fixed(30.0))
-                    .align_x(Alignment::Center)
-                    .align_y(Alignment::Center),
-                )
-                .padding(0)
-                .style(star_toggle_button(mode, f.favorite))
-                .on_press(Message::EditorFavoriteToggled(!f.favorite)),
-                button(text("Cancel").size(12).font(FONT_MEDIUM))
-                    .padding([7, 12])
-                    .style(surface_button(mode, false))
-                    .on_press(Message::CloseModal),
-                button(text("Save").size(12).font(FONT_SEMIBOLD))
-                    .padding([7, 15])
-                    .style(primary_button(mode))
-                    .on_press(Message::EditorSave),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
+            button(text("Save").size(12).font(FONT_SEMIBOLD))
+                .padding([7, 15])
+                .style(primary_button(mode))
+                .on_press(Message::EditorSave),
         ]
-        .spacing(12)
-        .align_y(Alignment::Center)
-        .width(Length::Fill),
-    )
-    .width(Length::Fill)
-    .padding([14, 26]);
+        .spacing(8)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
 
-    // Centered max_width(600) form column inside generous scrollable canvas
-    let mut inner = column![].spacing(16).max_width(600).width(Length::Fill);
+    let mut inner = column![].spacing(16).width(Length::Fill);
 
     // Clean Type & Vault strip
     inner = inner.push(meta_strip(app, mode, f));
@@ -160,32 +140,7 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         inner = inner.push(error_banner(mode, err.clone()));
     }
 
-    let centered_canvas = container(inner)
-        .width(Length::Fill)
-        .align_x(Alignment::Center)
-        .padding(Padding {
-            top: 22.0,
-            right: 32.0,
-            bottom: 28.0,
-            left: 28.0,
-        });
-
-    container(
-        column![
-            top_bar,
-            horizontal_rule(1).style(hairline_rule(mode)),
-            scrollable(centered_canvas)
-                .height(Length::Fill)
-                .width(Length::Fill)
-                .style(scrollable_style(mode)),
-        ]
-        .width(Length::Fill)
-        .height(Length::Fill),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .style(canvas_container(mode))
-    .into()
+    centered_modal_shell(mode, header_content.into(), inner.into(), 640.0, 660.0)
 }
 
 fn editor_heading(item_type: ItemType, editing: bool) -> &'static str {
@@ -452,29 +407,71 @@ fn login_form<'a>(mode: ThemeMode, f: &'a ItemEditorForm) -> Element<'a, Message
 
     let password_row = hairline_row(pw_col);
 
-    let website_row = hairline_row(
-        column![
-            field_label(mode, "Website"),
-            clipped_bare_input(
-                mode,
-                text_input("https://github.com", &f.urls_csv)
-                    .size(13.5)
-                    .padding([3, 0])
-                    .style(bare_input_style(mode))
-                    .on_input(Message::EditorUrlsChanged)
-                    .width(Length::Fill),
-            ),
-        ]
-        .spacing(4)
-        .width(Length::Fill),
+    let mut card_rows: Vec<Element<'a, Message>> = vec![title_row, ident_row, password_row];
+
+    let multi_urls = f.urls.len() > 1;
+    for (idx, url_val) in f.urls.iter().enumerate() {
+        let lbl = if multi_urls {
+            format!("Website {}", idx + 1)
+        } else {
+            "Website".to_string()
+        };
+        let input_el = clipped_bare_input(
+            mode,
+            text_input("https://github.com", url_val)
+                .size(13.5)
+                .padding([3, 0])
+                .style(bare_input_style(mode))
+                .on_input(move |v| Message::EditorUrlChanged(idx, v))
+                .width(Length::Fill),
+        );
+        let mut url_row_inner = row![input_el]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Length::Fill);
+        if idx > 0 {
+            url_row_inner = url_row_inner.push(
+                button(ui_icon(UiIcon::Close, 12.0, p.ink_muted()))
+                    .padding([4, 6])
+                    .style(ghost_button(mode))
+                    .on_press(Message::EditorRemoveUrl(idx)),
+            );
+        }
+        card_rows.push(hairline_row(
+            column![
+                text(lbl)
+                    .size(11)
+                    .font(FONT_MEDIUM)
+                    .color(p.ink_muted()),
+                url_row_inner,
+            ]
+            .spacing(4)
+            .width(Length::Fill),
+        ));
+    }
+
+    card_rows.push(
+        container(
+            button(
+                row![
+                    ui_icon(UiIcon::Plus, 11.0, p.ink_secondary()),
+                    text("Add website").size(12).font(FONT_MEDIUM),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding([5, 8])
+            .style(ghost_button(mode))
+            .on_press(Message::EditorAddUrl),
+        )
+        .width(Length::Fill)
+        .padding([6, 12])
+        .into(),
     );
 
-    let mut col = column![hairline_card(
-        mode,
-        vec![title_row, ident_row, password_row, website_row],
-    )]
-    .spacing(14)
-    .width(Length::Fill);
+    let mut col = column![hairline_card(mode, card_rows)]
+        .spacing(14)
+        .width(Length::Fill);
 
     if f.show_generator {
         col = col.push(inline_generator_panel(mode, f));

@@ -12,8 +12,8 @@ use crate::icons::{UiIcon, ui_icon, vault_icon};
 use crate::theme::{
     FONT_MEDIUM, FONT_MONO, FONT_SEMIBOLD, ThemeMode, badge_container, canvas_container,
     card_container, chip_button, code_pill_button, danger_button, elevated_card_container,
-    ghost_button, hairline_rule, otp_progress_style, primary_button, scrollable_style,
-    secondary_button, text_input_style,
+    field_row_button, ghost_button, hairline_rule, otp_card_button, otp_progress_style,
+    primary_button, scrollable_style, secondary_button, text_input_style,
 };
 use crate::views::{
     brand_svg, clipped_input, copyable_field_row, field_label, format_bytes, format_otp_code,
@@ -75,27 +75,19 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     let vault_icon_key = item_vault.map(|v| v.icon.as_str()).unwrap_or("folder");
     let updated_rel = format_relative_sync_time(Some(item.updated_at.as_str()));
 
-    // Header Actions: Star, Move, Edit, Delete
-    let delete_controls: Element<'_, Message> = if app.confirm_delete_item {
-        row![
-            button(text("Confirm Delete").size(12).font(FONT_SEMIBOLD))
-                .padding([7, 11])
-                .style(danger_button(mode))
-                .on_press(Message::ConfirmDeleteSelectedItem),
-            button(text("Cancel").size(12))
-                .padding([7, 9])
-                .style(ghost_button(mode))
-                .on_press(Message::CancelDeleteSelectedItem),
-        ]
-        .spacing(6)
-        .into()
-    } else {
-        button(ui_icon(UiIcon::Trash, 13.5, p.status_danger()))
-            .padding([7, 9])
-            .style(danger_button(mode))
-            .on_press(Message::RequestDeleteSelectedItem)
-            .into()
-    };
+    // Header Actions: Star, Move, Edit, quiet `⋯` More menu (strict 3-click safe delete!)
+    let more_button = button(ui_icon(
+        UiIcon::More,
+        14.0,
+        if app.show_item_more_menu {
+            p.ink_primary()
+        } else {
+            p.ink_secondary()
+        },
+    ))
+    .padding([7, 9])
+    .style(chip_button(mode, app.show_item_more_menu))
+    .on_press(Message::ToggleItemMoreMenu);
 
     let vault_pill = container(
         row![
@@ -175,12 +167,47 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         .padding([7, 11])
         .style(secondary_button(mode))
         .on_press(Message::OpenEditSelectedItem),
-        delete_controls,
+        more_button,
     ]
     .spacing(6)
     .align_y(Alignment::Center);
 
     let mut content = column![header].spacing(18).width(Length::Fill);
+
+    // Click 1 -> compact `⋯` More action bar (Click 2: "Delete item…" -> Confirmation modal -> Click 3: Delete)
+    if app.show_item_more_menu {
+        content = content.push(
+            container(
+                row![
+                    text("More actions")
+                        .size(12)
+                        .font(FONT_MEDIUM)
+                        .color(p.ink_secondary())
+                        .width(Length::Fill),
+                    button(
+                        row![
+                            ui_icon(UiIcon::Trash, 12.5, p.status_danger()),
+                            text("Delete item…").size(12).font(FONT_MEDIUM),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([6, 11])
+                    .style(danger_button(mode))
+                    .on_press(Message::RequestDeleteSelectedItem),
+                    button(ui_icon(UiIcon::Close, 12.0, p.ink_secondary()))
+                        .padding([4, 6])
+                        .style(ghost_button(mode))
+                        .on_press(Message::ToggleItemMoreMenu),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([9, 14])
+            .style(elevated_card_container(mode)),
+        );
+    }
 
     // Inline 1-Click Move-to-Vault Picker Bar
     if app.show_move_vault_picker {
@@ -241,7 +268,7 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     // Grouped Hairline Field Card (ONE cohesive rounded card separated by crisp 1px dividers)
     content = content.push(grouped_item_fields_card(app, item));
 
-    // Inline Live One-Time Code Card
+    // Inline Live One-Time Code Card (Full-card click-to-copy, zero bulky "Copy Code" button!)
     if let Some(live_entry) = app.live_otp_for_item(&item.id) {
         let live = &live_entry.live;
         let urgent = live.otp_type == OtpType::Totp && live.remaining_seconds <= 5;
@@ -251,79 +278,107 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
             1.0
         };
 
-        let mut right_actions = row![].spacing(10).align_y(Alignment::Center);
+        let copy_otp_msg = Message::CopySecret {
+            label: "2FA Code".to_string(),
+            value: live.code.clone(),
+        };
 
         if live.otp_type == OtpType::Totp {
-            right_actions = right_actions.push(
-                text(format!("{}s", live.remaining_seconds))
-                    .size(12)
-                    .font(FONT_MONO)
-                    .color(if urgent {
-                        p.status_warn()
-                    } else {
-                        p.ink_secondary()
-                    }),
-            );
-        } else {
-            right_actions = right_actions.push(
-                button(text("Next Counter").size(12).font(FONT_MEDIUM))
-                    .padding([8, 12])
-                    .style(secondary_button(mode))
-                    .on_press(Message::IncrementHotp(item.id.clone())),
-            );
-        }
-
-        right_actions = right_actions.push(
-            button(text("Copy Code").size(12).font(FONT_SEMIBOLD))
-                .padding([7, 13])
-                .style(primary_button(mode))
-                .on_press(Message::CopySecret {
-                    label: "2FA Code".to_string(),
-                    value: live.code.clone(),
-                }),
-        );
-
-        let otp_top = row![
-            column![
-                field_label(
-                    mode,
-                    if live.otp_type == OtpType::Totp {
-                        "One-Time Code"
-                    } else {
-                        "Counter One-Time Code (HOTP)"
-                    }
-                ),
-                text(format_otp_code(&live.code))
-                    .size(26)
-                    .font(FONT_MONO)
-                    .color(if urgent {
-                        p.status_warn()
-                    } else {
-                        p.ink_primary()
-                    }),
+            let otp_top = row![
+                column![
+                    field_label(mode, "One-Time Code"),
+                    text(format_otp_code(&live.code))
+                        .size(26)
+                        .font(FONT_MONO)
+                        .color(if urgent {
+                            p.status_warn()
+                        } else {
+                            p.ink_primary()
+                        }),
+                ]
+                .spacing(3)
+                .width(Length::Fill),
+                row![
+                    text(format!("{}s", live.remaining_seconds))
+                        .size(12)
+                        .font(FONT_MONO)
+                        .color(if urgent {
+                            p.status_warn()
+                        } else {
+                            p.ink_secondary()
+                        }),
+                    ui_icon(UiIcon::Copy, 13.0, p.ink_muted()),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
             ]
-            .spacing(3)
-            .width(Length::Fill),
-            right_actions,
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center);
+            .spacing(10)
+            .align_y(Alignment::Center);
 
-        let mut otp_col = column![otp_top].spacing(10);
-        if live.otp_type == OtpType::Totp {
-            otp_col = otp_col.push(
+            let otp_col = column![
+                otp_top,
                 progress_bar(0.0..=1.0, ratio)
                     .height(Length::Fixed(3.0))
                     .style(otp_progress_style(mode, urgent)),
+            ]
+            .spacing(10)
+            .width(Length::Fill);
+
+            content = content.push(
+                button(otp_col)
+                    .width(Length::Fill)
+                    .padding([14, 16])
+                    .style(otp_card_button(mode))
+                    .on_press(copy_otp_msg),
+            );
+        } else {
+            let hotp_copy_area = button(
+                row![
+                    column![
+                        field_label(mode, "Counter One-Time Code (HOTP)"),
+                        text(format_otp_code(&live.code))
+                            .size(26)
+                            .font(FONT_MONO)
+                            .color(p.ink_primary()),
+                    ]
+                    .spacing(3)
+                    .width(Length::Fill),
+                    ui_icon(UiIcon::Copy, 13.0, p.ink_muted()),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding([14, 14])
+            .style(field_row_button(mode))
+            .on_press(copy_otp_msg);
+
+            content = content.push(
+                container(
+                    row![
+                        hotp_copy_area,
+                        container(
+                            button(text("Next Counter").size(12).font(FONT_MEDIUM))
+                                .padding([8, 12])
+                                .style(secondary_button(mode))
+                                .on_press(Message::IncrementHotp(item.id.clone())),
+                        )
+                        .padding(Padding {
+                            top: 0.0,
+                            right: 12.0,
+                            bottom: 0.0,
+                            left: 4.0,
+                        }),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill),
+                )
+                .width(Length::Fill)
+                .style(card_container(mode)),
             );
         }
-
-        content = content.push(
-            container(otp_col)
-                .width(Length::Fill)
-                .padding([14, 16])
-                .style(card_container(mode)),
-        );
     }
 
     // Notes Card
@@ -429,11 +484,20 @@ fn grouped_item_fields_card<'a>(
                     true,
                 ));
             }
-            for (idx, u) in l.urls.iter().enumerate() {
-                if !u.is_empty() {
-                    let label = if idx == 0 { "Website" } else { "URL" };
-                    rows.push(copyable_field_row(mode, label, u, None, true, false));
-                }
+            let non_empty_urls: Vec<&str> = l
+                .urls
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let multi_urls = non_empty_urls.len() > 1;
+            for (idx, u) in non_empty_urls.into_iter().enumerate() {
+                let label = if multi_urls {
+                    format!("Website {}", idx + 1)
+                } else {
+                    "Website".to_string()
+                };
+                rows.push(copyable_field_row(mode, label, u, None, true, false));
             }
         }
         ItemData::Authenticator(a) => {
@@ -532,7 +596,7 @@ fn grouped_item_fields_card<'a>(
     } else {
         let total = rows.len();
         for (idx, field_row) in rows.into_iter().enumerate() {
-            group_col = group_col.push(container(field_row).padding([12, 16]).width(Length::Fill));
+            group_col = group_col.push(field_row);
             if idx + 1 < total {
                 group_col = group_col.push(horizontal_rule(1).style(hairline_rule(mode)));
             }

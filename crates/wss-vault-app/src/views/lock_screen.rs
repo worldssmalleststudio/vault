@@ -234,6 +234,11 @@ fn view_unlock(app: &WssVaultApp) -> Element<'_, Message> {
     let p = mode.palette();
     let f = &app.lock_form;
 
+    let quick_pin_available = app.vault.is_quick_pin_enabled();
+    if f.quick_pin_mode && quick_pin_available {
+        return view_quick_pin_unlock(app);
+    }
+
     let filename = vault_filename(&f.vault_path);
 
     let mut header = column![
@@ -333,6 +338,18 @@ fn view_unlock(app: &WssVaultApp) -> Element<'_, Message> {
 
     let cta_label = if f.busy { "Unlocking…" } else { "Unlock" };
     form = form.push(primary_cta(mode, cta_label, f.busy, Message::LockSubmit));
+    if quick_pin_available {
+        form = form.push(
+            container(
+                button(text("Unlock with Quick PIN").size(12).font(FONT_MEDIUM))
+                    .padding([4, 6])
+                    .style(link_button(mode))
+                    .on_press(Message::LockSwitchToQuickPin),
+            )
+            .width(Length::Fill)
+            .align_x(Alignment::Center),
+        );
+    }
     form = form.push(quiet_security_caption(mode));
 
     let card = container(
@@ -355,6 +372,113 @@ fn view_unlock(app: &WssVaultApp) -> Element<'_, Message> {
             .padding([4, 6])
             .style(link_button(mode))
             .on_press(Message::LockTabSelected(LockTab::RestoreCloud)),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    column![card, footer_links]
+        .spacing(16)
+        .align_x(Alignment::Center)
+        .max_width(410)
+        .width(Length::Fill)
+        .into()
+}
+
+fn view_quick_pin_unlock(app: &WssVaultApp) -> Element<'_, Message> {
+    let mode = app.theme_mode;
+    let p = mode.palette();
+    let f = &app.lock_form;
+    let filename = vault_filename(&f.vault_path);
+    let pin_status = app.vault.quick_pin_status();
+
+    let header = column![
+        brand_svg(38.0),
+        text("WSS Vault")
+            .size(18)
+            .font(FONT_SEMIBOLD)
+            .color(p.ink_primary()),
+        text(format!("Enter your Quick PIN · {filename}"))
+            .size(12.5)
+            .color(p.ink_secondary())
+            .align_x(Alignment::Center),
+    ]
+    .spacing(8)
+    .align_x(Alignment::Center)
+    .width(Length::Fill);
+
+    let mut form = column![].spacing(14).width(Length::Fill);
+
+    form = form.push(
+        row![
+            redraw_guarded(
+                clipped_input(
+                    mode,
+                    text_input("Quick PIN (6+ digits)", &f.quick_pin_input)
+                        .secure(!f.show_quick_pin)
+                        .font(FONT_MONO)
+                        .size(14)
+                        .line_height(SECRET_INPUT_LINE_HEIGHT)
+                        .padding([11, 12])
+                        .style(text_input_style(mode))
+                        .on_input(Message::LockPinChanged)
+                        .on_submit(Message::LockPinSubmit)
+                        .width(Length::Fill),
+                ),
+                !f.show_quick_pin,
+                &f.quick_pin_input,
+            ),
+            button(
+                text(if f.show_quick_pin { "Hide" } else { "Show" })
+                    .size(12)
+                    .font(FONT_MEDIUM),
+            )
+            .padding([10, 10])
+            .style(ghost_button(mode))
+            .on_press(Message::LockToggleShowPin),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .width(Length::Fill),
+    );
+
+    if let Some(ref err) = f.error {
+        form = form.push(error_banner(mode, err.clone()));
+    }
+
+    let cta_label = if f.busy { "Unlocking…" } else { "Unlock" };
+    form = form.push(primary_cta(mode, cta_label, f.busy, Message::LockPinSubmit));
+
+    let attempts_note = if pin_status.failed_attempts > 0 {
+        format!(
+            "{} of {} attempts remaining · RAM-only Quick Lock",
+            pin_status.remaining_attempts, pin_status.max_attempts
+        )
+    } else {
+        "In-memory Quick Lock · clears on app exit or 3 wrong attempts.".to_string()
+    };
+    form = form.push(
+        text(attempts_note)
+            .size(11)
+            .color(p.ink_muted())
+            .align_x(Alignment::Center)
+            .width(Length::Fill),
+    );
+
+    let card = container(
+        column![header, form]
+            .spacing(22)
+            .width(Length::Fill),
+    )
+    .max_width(410)
+    .width(Length::Fill)
+    .padding(28)
+    .style(card_container(mode));
+
+    let footer_links = row![
+        button(text("Use master passphrase").size(12).font(FONT_MEDIUM))
+            .padding([4, 6])
+            .style(link_button(mode))
+            .on_press(Message::LockSwitchToPassphrase),
     ]
     .spacing(8)
     .align_y(Alignment::Center);

@@ -14,8 +14,14 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self as adv_renderer, Quad};
 use iced::advanced::widget::{Operation, Tree, Widget};
 use iced::advanced::{Clipboard, Shell, mouse, overlay};
-use iced::widget::{TextInput, button, column, container, image as iced_image, row, svg, text, text_input};
-use iced::{Alignment, Background, Border, Color, Element, Event, Length, Rectangle, Shadow, Size, Theme, Vector};
+use iced::widget::{
+    TextInput, button, column, container, horizontal_rule, image as iced_image, row, scrollable,
+    svg, text, text_input,
+};
+use iced::{
+    Alignment, Background, Border, Color, Element, Event, Length, Padding, Rectangle, Shadow, Size,
+    Theme, Vector,
+};
 
 use wss_vault_core::vault::domain::{extract_registrable_domain, smart_monogram};
 use wss_vault_core::vault::models::{ItemData, ItemType, LiveOtpEntry, VaultItemView};
@@ -24,8 +30,10 @@ use crate::app::{Message, ToastState, WssVaultApp};
 use crate::icons::{UiIcon, brand_tile_for_domain, brand_tile_for_name, ui_icon};
 use crate::theme::{
     BRAND_M2_SVG_BYTES, FONT_MEDIUM, FONT_MONO, FONT_SEMIBOLD, ThemeMode, ToastTone,
-    badge_container, error_banner_container, ghost_button, inline_action_button,
-    monogram_container, success_banner_container, text_input_style, toast_container, with_alpha,
+    badge_container, danger_button, error_banner_container, field_row_button, ghost_button,
+    hairline_rule, modal_card_container, modal_dialog_container, monogram_container,
+    scrollable_style, secondary_button, success_banner_container, text_input_style,
+    toast_container, with_alpha,
 };
 
 /// Generous single-line height for password/secret inputs so descenders (`j`, `g`, `p`, `q`, `y`)
@@ -580,15 +588,21 @@ pub fn ok_banner<'a>(mode: ThemeMode, msg: String) -> Element<'a, Message> {
     .into()
 }
 
+/// Proton Pass–style full-row click-to-copy field row inside a grouped hairline card.
+/// - Zero bulky `Copy` text buttons: clicking anywhere on the row copies immediately.
+/// - Quiet `13px` muted `Copy` SVG icon on the right serves purely as a visual affordance.
+/// - On masked rows (`secret_key.is_some()`), a compact `Eye` / `EyeOff` icon button sits
+///   separately on the right so toggling visibility never accidentally copies.
 pub fn copyable_field_row<'a>(
     mode: ThemeMode,
-    label: &'a str,
+    label: impl Into<String>,
     value: &'a str,
     secret_key: Option<&'a str>,
     revealed: bool,
     monospace: bool,
 ) -> Element<'a, Message> {
     let p = mode.palette();
+    let label_str: String = label.into();
     let display_val = if secret_key.is_some() && !revealed {
         "••••••••••••".to_string()
     } else {
@@ -604,50 +618,205 @@ pub fn copyable_field_row<'a>(
         text(display_val).size(13.5).color(p.ink_primary())
     };
 
-    let mut actions = row![].spacing(6).align_y(Alignment::Center);
+    let label_elem = text(label_str.clone())
+        .size(11)
+        .font(FONT_MEDIUM)
+        .color(p.ink_muted());
+
+    let copy_msg = Message::CopySecret {
+        label: label_str,
+        value: value.to_string(),
+    };
 
     if let Some(key) = secret_key {
-        let eye_ico = if revealed { UiIcon::EyeOff } else { UiIcon::Eye };
-        actions = actions.push(
-            button(
-                row![
-                    ui_icon(eye_ico, 12.0, p.ink_secondary()),
-                    text(if revealed { "Hide" } else { "Show" }).size(11).font(FONT_MEDIUM),
-                ]
-                .spacing(4)
-                .align_y(Alignment::Center),
-            )
-            .padding([5, 9])
-            .style(inline_action_button(mode))
-            .on_press(Message::ToggleRevealField(key.to_string())),
-        );
-    }
-
-    actions = actions.push(
-        button(text("Copy").size(11).font(FONT_MEDIUM))
-            .padding([5, 9])
-            .style(inline_action_button(mode))
-            .on_press(Message::CopySecret {
-                label: label.to_string(),
-                value: value.to_string(),
-            }),
-    );
-
-    let field_row = row![
-        column![field_label(mode, label), val_text]
-            .spacing(3)
+        let main_copy_btn = button(
+            row![
+                column![label_elem, val_text]
+                    .spacing(3)
+                    .width(Length::Fill),
+                ui_icon(UiIcon::Copy, 13.0, p.ink_muted()),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
             .width(Length::Fill),
-        actions,
+        )
+        .width(Length::Fill)
+        .padding(Padding {
+            top: 12.0,
+            right: 10.0,
+            bottom: 12.0,
+            left: 16.0,
+        })
+        .style(field_row_button(mode))
+        .on_press(copy_msg);
+
+        let eye_ico = if revealed { UiIcon::EyeOff } else { UiIcon::Eye };
+        let eye_btn = container(
+            button(ui_icon(eye_ico, 14.0, p.ink_secondary()))
+                .padding([8, 9])
+                .style(ghost_button(mode))
+                .on_press(Message::ToggleRevealField(key.to_string())),
+        )
+        .padding(Padding {
+            top: 0.0,
+            right: 8.0,
+            bottom: 0.0,
+            left: 2.0,
+        });
+
+        let secret_row = row![main_copy_btn, eye_btn]
+            .spacing(0)
+            .align_y(Alignment::Center)
+            .width(Length::Fill);
+
+        redraw_guarded(secret_row, !revealed, value)
+    } else {
+        button(
+            row![
+                column![label_elem, val_text]
+                    .spacing(3)
+                    .width(Length::Fill),
+                ui_icon(UiIcon::Copy, 13.0, p.ink_muted()),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .padding([12, 16])
+        .style(field_row_button(mode))
+        .on_press(copy_msg)
+        .into()
+    }
+}
+
+/// Shared centered modal shell for workflow overlays (Sync, Universal Import, Export & Backup,
+/// Settings, Item Editor). Keeps a fixed header with crisp `×` close button and generous
+/// `padding([20, 28, 24, 24])` inside the scrollable body so the vertical scrollbar NEVER
+/// overlaps any button or input!
+pub fn centered_modal_shell<'a>(
+    mode: ThemeMode,
+    header_content: Element<'a, Message>,
+    body_content: Element<'a, Message>,
+    max_width: f32,
+    max_height: f32,
+) -> Element<'a, Message> {
+    let p = mode.palette();
+
+    let header_bar = container(
+        row![
+            container(header_content).width(Length::Fill),
+            button(ui_icon(UiIcon::Close, 14.0, p.ink_secondary()))
+                .padding([6, 8])
+                .style(ghost_button(mode))
+                .on_press(Message::CloseModal),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .padding(Padding {
+        top: 16.0,
+        right: 20.0,
+        bottom: 14.0,
+        left: 24.0,
+    });
+
+    let scroll_body = scrollable(
+        container(body_content)
+            .width(Length::Fill)
+            .padding(Padding {
+                top: 20.0,
+                right: 28.0,
+                bottom: 24.0,
+                left: 24.0,
+            }),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(scrollable_style(mode));
+
+    container(
+        column![
+            header_bar,
+            horizontal_rule(1).style(hairline_rule(mode)),
+            scroll_body,
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill),
+    )
+    .max_width(max_width)
+    .max_height(max_height)
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(modal_dialog_container(mode))
+    .into()
+}
+
+/// Clean centered confirmation dialog for destructive actions (3-click safe delete for Items & Vaults).
+pub fn confirm_delete_modal<'a>(
+    mode: ThemeMode,
+    title: String,
+    description: String,
+    cancel_msg: Message,
+    confirm_msg: Message,
+) -> Element<'a, Message> {
+    let p = mode.palette();
+
+    let header = row![
+        banner_icon_badge(
+            UiIcon::Trash,
+            14.0,
+            32.0,
+            p.status_danger_tint(),
+            p.status_danger(),
+            with_alpha(p.status_danger(), 0.35),
+        ),
+        text(title)
+            .size(15.5)
+            .font(FONT_SEMIBOLD)
+            .color(p.ink_primary())
+            .width(Length::Fill),
+        button(ui_icon(UiIcon::Close, 13.0, p.ink_secondary()))
+            .padding([5, 7])
+            .style(ghost_button(mode))
+            .on_press(cancel_msg.clone()),
     ]
-    .spacing(12)
+    .spacing(10)
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
-    if secret_key.is_some() {
-        redraw_guarded(field_row, !revealed, value)
-    } else {
-        field_row.into()
-    }
+    let actions = row![
+        button(text("Cancel").size(12).font(FONT_MEDIUM))
+            .padding([8, 14])
+            .style(secondary_button(mode))
+            .on_press(cancel_msg),
+        button(text("Delete Permanently").size(12).font(FONT_SEMIBOLD))
+            .padding([8, 16])
+            .style(danger_button(mode))
+            .on_press(confirm_msg),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
+
+    container(
+        column![
+            header,
+            text(description).size(12.5).color(p.ink_secondary()),
+            horizontal_rule(1).style(hairline_rule(mode)),
+            row![iced::widget::Space::with_width(Length::Fill), actions]
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+        ]
+        .spacing(16)
+        .width(Length::Fill),
+    )
+    .max_width(440)
+    .width(Length::Fill)
+    .padding(22)
+    .style(modal_card_container(mode))
+    .into()
 }
 
 pub fn monogram_badge_for<'a>(
@@ -817,17 +986,17 @@ pub fn toast_overlay<'a>(mode: ThemeMode, toast: &'a ToastState) -> Element<'a, 
         ToastTone::Danger => (p.status_danger(), UiIcon::Warn),
     };
 
-    let detail_text = if toast.is_clipboard_countdown {
-        Some(format!(
-            "Auto-clears clipboard in {}s (smart-check)",
-            toast.remaining_seconds
-        ))
+    let (headline_text, detail_text) = if toast.is_clipboard_countdown {
+        (
+            format!("{} · clears in {}s", toast.title, toast.remaining_seconds),
+            None,
+        )
     } else {
-        toast.detail.clone()
+        (toast.title.clone(), toast.detail.clone())
     };
 
     let mut body = column![
-        text(&toast.title)
+        text(headline_text)
             .size(13)
             .font(FONT_SEMIBOLD)
             .color(p.ink_primary())

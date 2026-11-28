@@ -32,6 +32,9 @@ pub struct AppPreferences {
     pub recent_vault_paths: Vec<String>,
     #[serde(default = "default_auto_lock_seconds")]
     pub auto_lock_seconds: u32,
+    /// Clipboard auto-clear timeout in seconds. 0 means never. Default: 20.
+    #[serde(default = "default_clipboard_clear_seconds")]
+    pub clipboard_clear_seconds: u64,
     #[serde(default = "default_ui_scale")]
     pub ui_scale: f64,
     /// Opt-in privacy setting to fetch website favicons for domains outside the built-in
@@ -46,7 +49,11 @@ fn default_theme() -> String {
 }
 
 fn default_auto_lock_seconds() -> u32 {
-    300
+    900
+}
+
+fn default_clipboard_clear_seconds() -> u64 {
+    20
 }
 
 fn default_ui_scale() -> f64 {
@@ -76,6 +83,7 @@ impl Default for AppPreferences {
             last_vault_path: None,
             recent_vault_paths: Vec::new(),
             auto_lock_seconds: default_auto_lock_seconds(),
+            clipboard_clear_seconds: default_clipboard_clear_seconds(),
             ui_scale: default_ui_scale(),
             fetch_favicons: false,
         }
@@ -376,6 +384,44 @@ mod tests {
         assert!(loaded.fetch_favicons);
         assert!(loaded.effective_fetch_favicons(false));
         assert!(!loaded.effective_fetch_favicons(true));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_auto_lock_and_clipboard_clear_defaults_persistence_and_legacy_compat() {
+        // 1. Defaults: 900s (15 min) auto-lock, 20s clipboard auto-clear
+        let def = AppPreferences::default();
+        assert_eq!(def.auto_lock_seconds, 900);
+        assert_eq!(def.clipboard_clear_seconds, 20);
+
+        // 2. Legacy prefs.json without clipboard_clear_seconds preserves existing auto_lock_seconds
+        //    and defaults clipboard_clear_seconds cleanly to 20s
+        let legacy: AppPreferences =
+            serde_json::from_str(r#"{"theme":"dark","auto_lock_seconds":300}"#).unwrap();
+        assert_eq!(legacy.auto_lock_seconds, 300);
+        assert_eq!(legacy.clipboard_clear_seconds, 20);
+
+        // Legacy prefs.json missing both fields gets new defaults (900s / 20s)
+        let minimal: AppPreferences = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
+        assert_eq!(minimal.auto_lock_seconds, 900);
+        assert_eq!(minimal.clipboard_clear_seconds, 20);
+
+        // 3. Round-trip persistence for all clipboard timeout options (20s, 30s, 60s, 2m, Never)
+        let dir = std::env::temp_dir().join(format!("wss-prefs-clip-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("prefs.json");
+
+        for secs in [20u64, 30, 60, 120, 0] {
+            let mut prefs = AppPreferences::default();
+            prefs.clipboard_clear_seconds = secs;
+            save_preferences_to(&file, &prefs).unwrap();
+            let loaded = load_preferences_from(&file);
+            assert_eq!(loaded.clipboard_clear_seconds, secs);
+            // Verify Quick PIN is NEVER serialized into prefs.json
+            let raw = std::fs::read_to_string(&file).unwrap();
+            assert!(!raw.contains("pin"), "prefs.json must never contain PIN fields");
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

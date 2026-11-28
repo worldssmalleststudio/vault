@@ -29,7 +29,7 @@ use wss_vault_core::sync::engine::{
 };
 use wss_vault_core::sync::merge::MergeSummary;
 use wss_vault_core::sync::provider::ConnectionTestResult;
-use wss_vault_core::vault::clipboard::copy_secret_with_autoclear;
+use wss_vault_core::vault::clipboard::copy_secret_with_auto_clear;
 use wss_vault_core::vault::import::{
     DuplicatePolicy, ImportFormat, ImportOptions, ImportPreview, ImportReport, VaultMapping,
 };
@@ -38,9 +38,11 @@ use wss_vault_core::vault::models::{
     AuthenticatorData, BackupCode, BankCardData, CustomField, ItemData, ItemType, LiveOtpEntry,
     LoginData, SecureNoteData, VaultItemInput, VaultItemView, VaultSettings, VaultSnapshot,
 };
+#[cfg(not(test))]
+use wss_vault_core::vault::prefs::load_preferences;
 use wss_vault_core::vault::prefs::{
     AppPreferences, PortableVaultInfo, clamp_ui_scale, default_vault_path, detect_portable_vault,
-    load_preferences, record_recent_vault, save_preferences,
+    record_recent_vault, save_preferences,
 };
 use wss_vault_core::vault::store::VaultManager;
 
@@ -81,17 +83,19 @@ pub enum SyncProviderTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MainPage {
     Workspace,
-    ItemEditor,
     Authenticator,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActiveModal {
+    CommandPalette,
+    ItemEditor,
     Sync,
     UniversalImport,
     ExportBackup,
     Settings,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ActiveModal {
-    CommandPalette,
+    ConfirmDeleteItem,
+    ConfirmDeleteVault(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,6 +226,10 @@ pub struct LockFormState {
     pub passphrase: String,
     pub confirm_passphrase: String,
     pub show_passphrase: bool,
+    // Quick PIN unlock (RAM-only mode; never persisted!)
+    pub quick_pin_mode: bool,
+    pub quick_pin_input: String,
+    pub show_quick_pin: bool,
     pub busy: bool,
     pub error: Option<String>,
     pub portable_info: Option<PortableVaultInfo>,
@@ -308,6 +316,9 @@ impl LockFormState {
             passphrase: String::new(),
             confirm_passphrase: String::new(),
             show_passphrase: false,
+            quick_pin_mode: false,
+            quick_pin_input: String::new(),
+            show_quick_pin: false,
             busy: false,
             error: None,
             portable_info,
@@ -331,11 +342,13 @@ impl LockFormState {
     }
 
     pub fn clear_secrets(&mut self) {
-        self.passphrase.clear();
-        self.confirm_passphrase.clear();
-        self.restore_s3_secret_key.clear();
-        self.restore_webdav_pass.clear();
+        self.passphrase.zeroize();
+        self.confirm_passphrase.zeroize();
+        self.quick_pin_input.zeroize();
+        self.restore_s3_secret_key.zeroize();
+        self.restore_webdav_pass.zeroize();
         self.show_passphrase = false;
+        self.show_quick_pin = false;
         self.show_advanced_path = false;
         self.busy = false;
         self.error = None;
@@ -365,7 +378,7 @@ pub struct ItemEditorForm {
     // Pending encrypted file attachments queued during New Note / ID creation
     pub pending_attachments: Vec<PathBuf>,
     // Login fields
-    pub urls_csv: String,
+    pub urls: Vec<String>,
     pub has_separate_email: bool,
     pub username: String,
     pub email: String,
@@ -429,7 +442,7 @@ impl ItemEditorForm {
             recovery_codes_text: String::new(),
             existing_backup_codes: Vec::new(),
             pending_attachments: Vec::new(),
-            urls_csv: String::new(),
+            urls: vec![String::new()],
             has_separate_email: false,
             username: String::new(),
             email: String::new(),
@@ -495,7 +508,11 @@ impl ItemEditorForm {
 
         match &item.data {
             ItemData::Login(l) => {
-                form.urls_csv = l.urls.join(", ");
+                form.urls = if l.urls.is_empty() {
+                    vec![String::new()]
+                } else {
+                    l.urls.clone()
+                };
                 if !l.username.trim().is_empty() && !l.email.trim().is_empty() {
                     form.has_separate_email = true;
                     form.username = l.username.clone();
@@ -620,8 +637,8 @@ impl ItemEditorForm {
         let data = match self.item_type {
             ItemType::Login => {
                 let urls: Vec<String> = self
-                    .urls_csv
-                    .split(',')
+                    .urls
+                    .iter()
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
                     .collect();
@@ -1039,11 +1056,25 @@ pub struct ExportBackupForm {
 
 #[derive(Debug, Clone, Default)]
 pub struct SettingsForm {
+    pub pin_input: String,
+    pub pin_confirm: String,
+    pub pin_busy: bool,
     pub current_passphrase: String,
     pub new_passphrase: String,
     pub confirm_passphrase: String,
     pub error: Option<String>,
     pub status_message: Option<String>,
+}
+
+impl SettingsForm {
+    pub fn clear_secrets(&mut self) {
+        self.pin_input.zeroize();
+        self.pin_confirm.zeroize();
+        self.pin_busy = false;
+        self.current_passphrase.zeroize();
+        self.new_passphrase.zeroize();
+        self.confirm_passphrase.zeroize();
+    }
 }
 
 // ============================================================================
@@ -1063,7 +1094,6 @@ pub struct WssVaultApp {
 
     // Main workspace navigation & selection
     pub main_page: MainPage,
-    pub editor_return_page: MainPage,
     pub filter: SidebarFilter,
     pub search_query: String,
     pub selected_item_id: Option<String>,
@@ -1079,7 +1109,7 @@ pub struct WssVaultApp {
     pub show_move_vault_picker: bool,
     pub show_backup_import: bool,
     pub backup_import_text: String,
-    pub confirm_delete_item: bool,
+    pub show_item_more_menu: bool,
 
     // Authenticator URI paste bar
     pub show_otp_uri_input: bool,
@@ -1129,8 +1159,14 @@ pub enum Message {
     LockConfirmPassphraseChanged(String),
     LockToggleShowPassphrase,
     LockSubmit,
+    LockPinChanged(String),
+    LockToggleShowPin,
+    LockPinSubmit,
+    LockSwitchToPassphrase,
+    LockSwitchToQuickPin,
     VaultOpened(Result<VaultSnapshot, String>),
     LockVault,
+    FullLockVault,
 
     // Restore from Cloud (on Lock Screen)
     RestoreProviderSelected(SyncProviderTab),
@@ -1160,7 +1196,9 @@ pub enum Message {
     NewSubVaultNameChanged(String),
     NewSubVaultIconSelected(String),
     CreateSubVaultSubmit,
-    DeleteSubVault(String),
+    RequestDeleteSubVault(String),
+    ConfirmDeleteSubVault(String),
+    CancelDeleteSubVault,
 
     // Item Actions
     OpenNewItem(ItemType),
@@ -1168,6 +1206,7 @@ pub enum Message {
     ToggleMoveVaultPicker,
     MoveSelectedItemToVault(String),
     ToggleFavorite(String),
+    ToggleItemMoreMenu,
     RequestDeleteSelectedItem,
     ConfirmDeleteSelectedItem,
     CancelDeleteSelectedItem,
@@ -1216,7 +1255,9 @@ pub enum Message {
     EditorPickPendingAttachment,
     EditorPendingAttachmentPicked(Option<PathBuf>),
     EditorRemovePendingAttachment(usize),
-    EditorUrlsChanged(String),
+    EditorUrlChanged(usize, String),
+    EditorAddUrl,
+    EditorRemoveUrl(usize),
     EditorUsernameChanged(String),
     EditorEmailChanged(String),
     EditorPasswordChanged(String),
@@ -1337,8 +1378,13 @@ pub enum Message {
     SettingsUiScaleChanged(f64),
     SettingsFetchFaviconsToggled(bool),
     SettingsClearFaviconCache,
+    SettingsPinChanged(String),
+    SettingsPinConfirmChanged(String),
+    SettingsEnablePinSubmit,
+    SettingsPinEnabled(Result<(), String>),
+    SettingsDisablePin,
     SettingsAutoLockChanged(u32),
-    SettingsClipboardSecondsChanged(u32),
+    SettingsClipboardSecondsChanged(u64),
     SettingsCurrentPassChanged(String),
     SettingsNewPassChanged(String),
     SettingsConfirmPassChanged(String),
@@ -1377,12 +1423,16 @@ pub enum PaletteAction {
     ToggleFavicons,
     ToggleTheme,
     LockVault,
+    FullLockVault,
     SyncNow,
 }
 
 impl WssVaultApp {
     pub fn new() -> (Self, Task<Message>) {
+        #[cfg(not(test))]
         let prefs = load_preferences();
+        #[cfg(test)]
+        let prefs = AppPreferences::default();
         let theme_mode = ThemeMode::from_pref(&prefs.theme);
         let lock_form = LockFormState::initial(&prefs);
 
@@ -1395,7 +1445,6 @@ impl WssVaultApp {
             sync_status: SyncStatus::disabled(),
             lock_form,
             main_page: MainPage::Workspace,
-            editor_return_page: MainPage::Workspace,
             filter: SidebarFilter::All,
             search_query: String::new(),
             selected_item_id: None,
@@ -1407,7 +1456,7 @@ impl WssVaultApp {
             show_move_vault_picker: false,
             show_backup_import: false,
             backup_import_text: String::new(),
-            confirm_delete_item: false,
+            show_item_more_menu: false,
             show_otp_uri_input: false,
             otp_uri_input: String::new(),
             active_modal: None,
@@ -1642,7 +1691,6 @@ impl WssVaultApp {
         self.snapshot = VaultSnapshot::locked();
         self.sync_status = SyncStatus::disabled();
         self.main_page = MainPage::Workspace;
-        self.editor_return_page = MainPage::Workspace;
         self.selected_item_id = None;
         self.live_otps.clear();
         self.revealed_fields.clear();
@@ -1650,7 +1698,7 @@ impl WssVaultApp {
         self.search_query.clear();
         self.show_backup_import = false;
         self.backup_import_text.clear();
-        self.confirm_delete_item = false;
+        self.show_item_more_menu = false;
         self.show_otp_uri_input = false;
         self.otp_uri_input.clear();
         self.active_modal = None;
@@ -1660,6 +1708,7 @@ impl WssVaultApp {
         self.export_form = ExportBackupForm::default();
         self.import_modal.clear_secrets();
         self.import_modal = ImportModalState::default();
+        self.settings_form.clear_secrets();
         self.settings_form = SettingsForm::default();
         self.palette_query.clear();
         self.adding_sub_vault = false;
@@ -1667,6 +1716,31 @@ impl WssVaultApp {
         self.new_sub_vault_icon = "folder".to_string();
         self.lock_form.clear_secrets();
         self.favicons.clear_memory();
+    }
+
+    fn close_active_modal(&mut self) {
+        if let Some(modal) = self.active_modal.take() {
+            match modal {
+                ActiveModal::CommandPalette => {
+                    self.palette_query.clear();
+                }
+                ActiveModal::ItemEditor => {
+                    self.editor_form = None;
+                }
+                ActiveModal::Sync => {
+                    self.sync_editor = None;
+                }
+                ActiveModal::UniversalImport => {
+                    self.import_modal.clear_secrets();
+                }
+                ActiveModal::Settings => {
+                    self.settings_form.clear_secrets();
+                }
+                ActiveModal::ExportBackup
+                | ActiveModal::ConfirmDeleteItem
+                | ActiveModal::ConfirmDeleteVault(_) => {}
+            }
+        }
     }
 
     /// Collects uncached, non-offline-pack registrable domains for currently unlocked items and
@@ -1803,6 +1877,10 @@ impl WssVaultApp {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        if self.snapshot.unlocked && is_user_interaction(&message) {
+            let _ = self.vault.touch_activity();
+        }
+
         match message {
             Message::Noop => Task::none(),
 
@@ -1824,12 +1902,25 @@ impl WssVaultApp {
                 if !self.snapshot.unlocked {
                     return Task::none();
                 }
-                if self.vault.check_auto_lock() {
+                if self
+                    .vault
+                    .check_auto_lock_seconds(self.prefs.auto_lock_seconds)
+                {
+                    let quick_pin_active = self.vault.is_quick_pin_enabled();
                     self.sync_engine.mark_locked();
                     self.clear_unlocked_ui_state();
+                    self.lock_form.quick_pin_mode = quick_pin_active;
                     self.set_toast(
-                        "Vault auto-locked",
-                        Some("Locked due to inactivity".to_string()),
+                        if quick_pin_active {
+                            "Quick-locked"
+                        } else {
+                            "Vault auto-locked"
+                        },
+                        Some(if quick_pin_active {
+                            "Locked due to inactivity · enter Quick PIN".to_string()
+                        } else {
+                            "Locked due to inactivity".to_string()
+                        }),
                         ToastTone::Warn,
                         5,
                         false,
@@ -1843,22 +1934,17 @@ impl WssVaultApp {
             }
 
             Message::EscapePressed => {
-                if self.active_modal.is_some() {
-                    self.active_modal = None;
-                    self.palette_query.clear();
-                } else if self.main_page == MainPage::ItemEditor {
-                    self.editor_form = None;
-                    self.main_page = self.editor_return_page;
-                } else if self.sync_editor.is_some() {
+                if self.active_modal == Some(ActiveModal::Sync) && self.sync_editor.is_some() {
                     self.sync_editor = None;
+                } else if self.active_modal.is_some() {
+                    self.close_active_modal();
                 } else if self.show_move_vault_picker {
                     self.show_move_vault_picker = false;
-                } else if self.confirm_delete_item {
-                    self.confirm_delete_item = false;
+                } else if self.show_item_more_menu {
+                    self.show_item_more_menu = false;
                 } else if self.show_otp_uri_input {
                     self.show_otp_uri_input = false;
                 } else if self.main_page != MainPage::Workspace {
-                    self.import_modal.clear_secrets();
                     self.main_page = MainPage::Workspace;
                 }
                 Task::none()
@@ -2031,17 +2117,77 @@ impl WssVaultApp {
                 )
             }
 
+            Message::LockPinChanged(v) => {
+                self.lock_form.quick_pin_input =
+                    v.chars().filter(|c| c.is_ascii_digit()).collect();
+                self.lock_form.error = None;
+                Task::none()
+            }
+
+            Message::LockToggleShowPin => {
+                self.lock_form.show_quick_pin = !self.lock_form.show_quick_pin;
+                Task::none()
+            }
+
+            Message::LockSwitchToPassphrase => {
+                self.lock_form.quick_pin_mode = false;
+                self.lock_form.quick_pin_input.zeroize();
+                self.lock_form.show_quick_pin = false;
+                self.lock_form.error = None;
+                Task::none()
+            }
+
+            Message::LockSwitchToQuickPin => {
+                if self.vault.is_quick_pin_enabled() {
+                    self.lock_form.quick_pin_mode = true;
+                    self.lock_form.passphrase.zeroize();
+                    self.lock_form.error = None;
+                }
+                Task::none()
+            }
+
+            Message::LockPinSubmit => {
+                if self.lock_form.busy {
+                    return Task::none();
+                }
+                let pin = self.lock_form.quick_pin_input.trim().to_string();
+                if pin.len() < wss_vault_core::vault::store::QUICK_PIN_MIN_DIGITS {
+                    self.lock_form.error = Some(format!(
+                        "Enter your {}-digit Quick PIN.",
+                        wss_vault_core::vault::store::QUICK_PIN_MIN_DIGITS
+                    ));
+                    return Task::none();
+                }
+                self.lock_form.busy = true;
+                self.lock_form.error = None;
+                let vault = Arc::clone(&self.vault);
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            vault.unlock_with_quick_pin(&pin).map_err(|e| e.to_string())
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("Task failed: {e}")))
+                    },
+                    Message::VaultOpened,
+                )
+            }
+
             Message::VaultOpened(res) => {
                 self.lock_form.busy = false;
                 match res {
                     Ok(snap) => {
                         self.lock_form.clear_secrets();
+                        self.lock_form.quick_pin_mode = false;
                         if let Some(ref opened_path) = snap.file_path {
                             self.lock_form.vault_path = opened_path.clone();
                         }
                         self.lock_form.tab = LockTab::Unlock;
                         self.lock_form.return_tab = LockTab::Unlock;
-                        self.prefs = load_preferences();
+                        #[cfg(not(test))]
+                        {
+                            self.prefs = load_preferences();
+                        }
                         self.lock_form.recent_vaults = self.prefs.recent_vault_paths.clone();
                         self.apply_snapshot(snap);
                         let toast_detail = self
@@ -2059,6 +2205,11 @@ impl WssVaultApp {
                         return self.schedule_missing_favicons();
                     }
                     Err(err) => {
+                        self.lock_form.quick_pin_input.zeroize();
+                        if self.lock_form.quick_pin_mode && !self.vault.is_quick_pin_enabled() {
+                            // 3 wrong PIN attempts wiped RAM-only Quick PIN -> force Master Passphrase!
+                            self.lock_form.quick_pin_mode = false;
+                        }
                         self.lock_form.error = Some(err);
                     }
                 }
@@ -2069,12 +2220,41 @@ impl WssVaultApp {
                 if !self.snapshot.unlocked {
                     return Task::none();
                 }
-                let _ = self.vault.lock();
+                let in_pin_mode = self.vault.quick_lock().unwrap_or(false);
                 self.sync_engine.mark_locked();
                 self.clear_unlocked_ui_state();
+                self.lock_form.quick_pin_mode = in_pin_mode;
+                if in_pin_mode {
+                    self.set_toast(
+                        "Quick-locked",
+                        Some("Decrypted vault cleared · unlock with Quick PIN".to_string()),
+                        ToastTone::Accent,
+                        4,
+                        false,
+                    );
+                } else {
+                    self.set_toast(
+                        "Vault locked",
+                        Some("All secrets zeroized from memory".to_string()),
+                        ToastTone::Accent,
+                        4,
+                        false,
+                    );
+                }
+                Task::none()
+            }
+
+            Message::FullLockVault => {
+                if !self.snapshot.unlocked && !self.vault.is_quick_pin_enabled() {
+                    return Task::none();
+                }
+                let _ = self.vault.full_lock();
+                self.sync_engine.mark_locked();
+                self.clear_unlocked_ui_state();
+                self.lock_form.quick_pin_mode = false;
                 self.set_toast(
-                    "Vault locked",
-                    Some("All secrets zeroized from memory".to_string()),
+                    "Vault fully locked",
+                    Some("Master passphrase required to unlock".to_string()),
                     ToastTone::Accent,
                     4,
                     false,
@@ -2250,19 +2430,14 @@ impl WssVaultApp {
 
             // ===================== SIDEBAR & NAVIGATION =====================
             Message::SelectFilter(filter) => {
-                let _ = self.vault.touch_activity();
-                if self.main_page == MainPage::UniversalImport {
-                    self.import_modal.clear_secrets();
-                }
-                self.sync_editor = None;
-                self.editor_form = None;
+                self.close_active_modal();
                 self.filter = filter.clone();
                 self.main_page = if matches!(filter, SidebarFilter::Authenticator) {
                     MainPage::Authenticator
                 } else {
                     MainPage::Workspace
                 };
-                self.confirm_delete_item = false;
+                self.show_item_more_menu = false;
                 self.show_move_vault_picker = false;
                 self.revealed_fields.clear();
                 let visible = self.filtered_items();
@@ -2295,12 +2470,11 @@ impl WssVaultApp {
             }
 
             Message::SelectItem(id) => {
-                let _ = self.vault.touch_activity();
                 self.main_page = MainPage::Workspace;
                 self.selected_item_id = Some(id);
                 self.revealed_fields.clear();
                 self.show_move_vault_picker = false;
-                self.confirm_delete_item = false;
+                self.show_item_more_menu = false;
                 self.show_backup_import = false;
                 self.refresh_live_otps();
                 Task::none()
@@ -2360,7 +2534,22 @@ impl WssVaultApp {
                 }
             }
 
-            Message::DeleteSubVault(vid) => {
+            Message::RequestDeleteSubVault(vid) => {
+                if self.snapshot.vaults.len() > 1
+                    && self.snapshot.vaults.iter().any(|v| v.id == vid)
+                {
+                    self.active_modal = Some(ActiveModal::ConfirmDeleteVault(vid));
+                }
+                Task::none()
+            }
+
+            Message::CancelDeleteSubVault => {
+                self.active_modal = Some(ActiveModal::Settings);
+                Task::none()
+            }
+
+            Message::ConfirmDeleteSubVault(vid) => {
+                self.active_modal = None;
                 match self.vault.delete_sub_vault(&vid) {
                     Ok(snap) => {
                         if matches!(self.filter, SidebarFilter::SubVault(ref cur) if cur == &vid) {
@@ -2371,7 +2560,13 @@ impl WssVaultApp {
                         self.schedule_debounced_sync()
                     }
                     Err(e) => {
-                        self.set_toast("Cannot delete vault", Some(e.to_string()), ToastTone::Danger, 5, false);
+                        self.set_toast(
+                            "Cannot delete vault",
+                            Some(e.to_string()),
+                            ToastTone::Danger,
+                            5,
+                            false,
+                        );
                         Task::none()
                     }
                 }
@@ -2383,24 +2578,21 @@ impl WssVaultApp {
                     return Task::none();
                 }
                 let vid = self.default_sub_vault_id();
-                if self.main_page != MainPage::ItemEditor {
-                    self.editor_return_page = self.main_page;
-                }
-                self.active_modal = None;
+                self.close_active_modal();
+                self.show_item_more_menu = false;
+                self.show_move_vault_picker = false;
                 self.editor_form = Some(ItemEditorForm::new_item(item_type, vid));
-                self.main_page = MainPage::ItemEditor;
+                self.active_modal = Some(ActiveModal::ItemEditor);
                 Task::none()
             }
 
             Message::OpenEditSelectedItem => {
                 if let Some(item) = self.selected_item().cloned() {
+                    self.close_active_modal();
                     self.show_move_vault_picker = false;
-                    if self.main_page != MainPage::ItemEditor {
-                        self.editor_return_page = self.main_page;
-                    }
-                    self.active_modal = None;
+                    self.show_item_more_menu = false;
                     self.editor_form = Some(ItemEditorForm::from_existing(&item));
-                    self.main_page = MainPage::ItemEditor;
+                    self.active_modal = Some(ActiveModal::ItemEditor);
                 }
                 Task::none()
             }
@@ -2458,13 +2650,27 @@ impl WssVaultApp {
                 }
             },
 
+            Message::ToggleItemMoreMenu => {
+                self.show_item_more_menu = !self.show_item_more_menu;
+                if self.show_item_more_menu {
+                    self.show_move_vault_picker = false;
+                }
+                Task::none()
+            }
+
             Message::RequestDeleteSelectedItem => {
-                self.confirm_delete_item = true;
+                if self.selected_item().is_some() {
+                    self.show_item_more_menu = false;
+                    self.active_modal = Some(ActiveModal::ConfirmDeleteItem);
+                }
                 Task::none()
             }
 
             Message::CancelDeleteSelectedItem => {
-                self.confirm_delete_item = false;
+                if self.active_modal == Some(ActiveModal::ConfirmDeleteItem) {
+                    self.active_modal = None;
+                }
+                self.show_item_more_menu = false;
                 Task::none()
             }
 
@@ -2472,7 +2678,10 @@ impl WssVaultApp {
                 let Some(id) = self.selected_item_id.clone() else {
                     return Task::none();
                 };
-                self.confirm_delete_item = false;
+                self.show_item_more_menu = false;
+                if self.active_modal == Some(ActiveModal::ConfirmDeleteItem) {
+                    self.active_modal = None;
+                }
                 match self.vault.delete_item(&id) {
                     Ok(snap) => {
                         self.apply_snapshot(snap);
@@ -2494,20 +2703,35 @@ impl WssVaultApp {
             }
 
             Message::CopySecret { label, value } => {
-                let clear_secs = self.vault.get_clipboard_clear_seconds();
-                match copy_secret_with_autoclear(&value, clear_secs) {
+                let clear_secs = self.prefs.clipboard_clear_seconds;
+                match copy_secret_with_auto_clear(&value, clear_secs) {
                     Ok(()) => {
-                        let _ = self.vault.touch_activity();
-                        self.set_toast(
-                            format!("Copied {label}"),
-                            Some(format!("Clipboard auto-clears in {clear_secs}s")),
-                            ToastTone::Accent,
-                            clear_secs.max(4),
-                            true,
-                        );
+                        if clear_secs == 0 {
+                            self.set_toast(
+                                format!("Copied {label}"),
+                                Some("Clipboard auto-clear is off".to_string()),
+                                ToastTone::Accent,
+                                4,
+                                false,
+                            );
+                        } else {
+                            self.set_toast(
+                                format!("Copied {label}"),
+                                None,
+                                ToastTone::Accent,
+                                (clear_secs.min(u32::MAX as u64) as u32).max(4),
+                                true,
+                            );
+                        }
                     }
                     Err(e) => {
-                        self.set_toast("Clipboard error", Some(e.to_string()), ToastTone::Danger, 5, false);
+                        self.set_toast(
+                            "Clipboard error",
+                            Some(e.to_string()),
+                            ToastTone::Danger,
+                            5,
+                            false,
+                        );
                     }
                 }
                 Task::none()
@@ -2750,7 +2974,7 @@ impl WssVaultApp {
             Message::QrCaptured(res) => match res {
                 Ok(accounts) if accounts.is_empty() => Task::none(),
                 Ok(accounts) => {
-                    if self.main_page == MainPage::ItemEditor {
+                    if self.active_modal == Some(ActiveModal::ItemEditor) {
                         if let Some(ref mut f) = self.editor_form {
                             if let Some(first) = accounts.first() {
                                 match f.item_type {
@@ -2832,19 +3056,9 @@ impl WssVaultApp {
                 }
             },
 
-            // ===================== ITEM EDITOR (INLINE PANE) =====================
+            // ===================== CENTERED MODAL CLOSE & ITEM EDITOR =====================
             Message::CloseModal => {
-                if self.active_modal.is_some() {
-                    self.active_modal = None;
-                    self.palette_query.clear();
-                } else if self.main_page == MainPage::ItemEditor {
-                    self.editor_form = None;
-                    self.main_page = self.editor_return_page;
-                } else {
-                    self.sync_editor = None;
-                    self.import_modal.clear_secrets();
-                    self.main_page = MainPage::Workspace;
-                }
+                self.close_active_modal();
                 Task::none()
             }
 
@@ -2996,9 +3210,25 @@ impl WssVaultApp {
                 }
                 Task::none()
             }
-            Message::EditorUrlsChanged(v) => {
+            Message::EditorUrlChanged(idx, v) => {
                 if let Some(ref mut f) = self.editor_form {
-                    f.urls_csv = v;
+                    if let Some(slot) = f.urls.get_mut(idx) {
+                        *slot = v;
+                    }
+                }
+                Task::none()
+            }
+            Message::EditorAddUrl => {
+                if let Some(ref mut f) = self.editor_form {
+                    f.urls.push(String::new());
+                }
+                Task::none()
+            }
+            Message::EditorRemoveUrl(idx) => {
+                if let Some(ref mut f) = self.editor_form {
+                    if idx < f.urls.len() && f.urls.len() > 1 {
+                        f.urls.remove(idx);
+                    }
                 }
                 Task::none()
             }
@@ -3327,18 +3557,17 @@ impl WssVaultApp {
                 }
             }
 
-            // ===================== UNLIMITED MULTI-TARGET SYNC PAGE =====================
+            // ===================== UNLIMITED MULTI-TARGET SYNC MODAL =====================
             Message::OpenCloudSyncModal => {
                 if !self.snapshot.unlocked {
                     return Task::none();
                 }
-                self.active_modal = None;
-                self.editor_form = None;
+                self.close_active_modal();
                 self.sync_status = self.sync_engine.get_status(&self.vault);
                 self.detected_cloud_folders = detect_cloud_sync_folders();
                 self.detected_usb_drives = detect_usb_drives();
                 self.sync_page_error = None;
-                self.main_page = MainPage::Sync;
+                self.active_modal = Some(ActiveModal::Sync);
                 Task::none()
             }
 
@@ -3712,6 +3941,7 @@ impl WssVaultApp {
                 if !self.snapshot.unlocked {
                     return Task::none();
                 }
+                self.close_active_modal();
                 self.export_form = ExportBackupForm {
                     export_wss_path: default_vault_path()
                         .parent()
@@ -3727,10 +3957,7 @@ impl WssVaultApp {
                         .into_owned(),
                     ..ExportBackupForm::default()
                 };
-                self.active_modal = None;
-                self.editor_form = None;
-                self.sync_editor = None;
-                self.main_page = MainPage::ExportBackup;
+                self.active_modal = Some(ActiveModal::ExportBackup);
                 Task::none()
             }
 
@@ -3892,12 +4119,10 @@ impl WssVaultApp {
                 if !self.snapshot.unlocked {
                     return Task::none();
                 }
+                self.close_active_modal();
                 let default_vid = self.default_sub_vault_id();
                 self.import_modal.reset_for_open(default_vid);
-                self.active_modal = None;
-                self.editor_form = None;
-                self.sync_editor = None;
-                self.main_page = MainPage::UniversalImport;
+                self.active_modal = Some(ActiveModal::UniversalImport);
                 Task::none()
             }
 
@@ -4102,12 +4327,11 @@ impl WssVaultApp {
                 if !self.snapshot.unlocked {
                     return Task::none();
                 }
+                self.close_active_modal();
+                self.settings_form.clear_secrets();
                 self.settings_form = SettingsForm::default();
                 self.favicons.refresh_disk_count(self.is_portable_mode());
-                self.active_modal = None;
-                self.editor_form = None;
-                self.sync_editor = None;
-                self.main_page = MainPage::Settings;
+                self.active_modal = Some(ActiveModal::Settings);
                 Task::none()
             }
 
@@ -4197,11 +4421,85 @@ impl WssVaultApp {
                 }
             }
 
-            Message::SettingsAutoLockChanged(minutes) => {
-                let mut settings: VaultSettings = self.snapshot.settings.clone();
-                settings.auto_lock_minutes = minutes;
-                self.prefs.auto_lock_seconds = minutes.saturating_mul(60);
+            Message::SettingsPinChanged(v) => {
+                self.settings_form.pin_input = v.chars().filter(|c| c.is_ascii_digit()).collect();
+                self.settings_form.error = None;
+                Task::none()
+            }
+
+            Message::SettingsPinConfirmChanged(v) => {
+                self.settings_form.pin_confirm = v.chars().filter(|c| c.is_ascii_digit()).collect();
+                self.settings_form.error = None;
+                Task::none()
+            }
+
+            Message::SettingsEnablePinSubmit => {
+                if self.settings_form.pin_busy {
+                    return Task::none();
+                }
+                let pin = self.settings_form.pin_input.trim().to_string();
+                if pin.len() < wss_vault_core::vault::store::QUICK_PIN_MIN_DIGITS {
+                    self.settings_form.error = Some(format!(
+                        "Quick PIN must be at least {} digits.",
+                        wss_vault_core::vault::store::QUICK_PIN_MIN_DIGITS
+                    ));
+                    return Task::none();
+                }
+                if pin != self.settings_form.pin_confirm.trim() {
+                    self.settings_form.error = Some("PIN entries do not match.".to_string());
+                    return Task::none();
+                }
+                self.settings_form.pin_busy = true;
+                self.settings_form.error = None;
+                let vault = Arc::clone(&self.vault);
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            vault.set_quick_pin(&pin).map_err(|e| e.to_string())
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    Message::SettingsPinEnabled,
+                )
+            }
+
+            Message::SettingsPinEnabled(res) => {
+                self.settings_form.pin_busy = false;
+                self.settings_form.pin_input.zeroize();
+                self.settings_form.pin_confirm.zeroize();
+                match res {
+                    Ok(()) => {
+                        self.settings_form.error = None;
+                        self.settings_form.status_message = Some(
+                            "Quick PIN enabled in RAM only (clears on app exit or 3 wrong attempts)."
+                                .to_string(),
+                        );
+                        self.set_toast("Quick PIN enabled", None, ToastTone::Ok, 4, false);
+                    }
+                    Err(e) => {
+                        self.settings_form.error = Some(e);
+                    }
+                }
+                Task::none()
+            }
+
+            Message::SettingsDisablePin => {
+                let _ = self.vault.disable_quick_pin();
+                self.settings_form.pin_input.zeroize();
+                self.settings_form.pin_confirm.zeroize();
+                self.settings_form.status_message =
+                    Some("Quick PIN disabled and cleared from RAM.".to_string());
+                self.set_toast("Quick PIN disabled", None, ToastTone::Accent, 4, false);
+                Task::none()
+            }
+
+            Message::SettingsAutoLockChanged(seconds) => {
+                self.prefs.auto_lock_seconds = seconds;
+                #[cfg(not(test))]
                 let _ = save_preferences(&self.prefs);
+                let mut settings: VaultSettings = self.snapshot.settings.clone();
+                settings.auto_lock_minutes = seconds / 60;
                 match self.vault.update_settings(settings) {
                     Ok(snap) => {
                         self.apply_snapshot(snap);
@@ -4215,8 +4513,11 @@ impl WssVaultApp {
             }
 
             Message::SettingsClipboardSecondsChanged(secs) => {
+                self.prefs.clipboard_clear_seconds = secs;
+                #[cfg(not(test))]
+                let _ = save_preferences(&self.prefs);
                 let mut settings: VaultSettings = self.snapshot.settings.clone();
-                settings.clipboard_clear_seconds = secs;
+                settings.clipboard_clear_seconds = secs.min(u32::MAX as u64) as u32;
                 match self.vault.update_settings(settings) {
                     Ok(snap) => {
                         self.apply_snapshot(snap);
@@ -4332,6 +4633,7 @@ impl WssVaultApp {
                     }
                     PaletteAction::ToggleTheme => self.update(Message::ToggleTheme),
                     PaletteAction::LockVault => self.update(Message::LockVault),
+                    PaletteAction::FullLockVault => self.update(Message::FullLockVault),
                     PaletteAction::SyncNow => self.update(Message::SyncNowClicked),
                 }
             }
@@ -4363,12 +4665,7 @@ impl WssVaultApp {
                         .into()
                     }
                 }
-                MainPage::ItemEditor => views::item_editor::view(self),
                 MainPage::Authenticator => views::authenticator::view(self),
-                MainPage::Sync => views::cloud_sync::view(self),
-                MainPage::UniversalImport => views::import_modal::view(self),
-                MainPage::ExportBackup => views::export_backup::view(self),
-                MainPage::Settings => views::settings::view(self),
             };
 
             container(
@@ -4384,9 +4681,59 @@ impl WssVaultApp {
 
         let mut layers: Vec<Element<'_, Message>> = vec![base];
 
-        if let Some(modal) = self.active_modal {
+        if let Some(ref modal) = self.active_modal {
             let modal_content: Element<'_, Message> = match modal {
                 ActiveModal::CommandPalette => views::command_palette::view(self),
+                ActiveModal::ItemEditor => views::item_editor::view(self),
+                ActiveModal::Sync => views::cloud_sync::view(self),
+                ActiveModal::UniversalImport => views::import_modal::view(self),
+                ActiveModal::ExportBackup => views::export_backup::view(self),
+                ActiveModal::Settings => views::settings::view(self),
+                ActiveModal::ConfirmDeleteItem => {
+                    let title = self
+                        .selected_item()
+                        .map(|i| format!("Delete \"{}\"?", i.title))
+                        .unwrap_or_else(|| "Delete item?".to_string());
+                    views::confirm_delete_modal(
+                        self.theme_mode,
+                        title,
+                        "This permanently removes the item from your vault and synced copies."
+                            .to_string(),
+                        Message::CancelDeleteSelectedItem,
+                        Message::ConfirmDeleteSelectedItem,
+                    )
+                }
+                ActiveModal::ConfirmDeleteVault(vid) => {
+                    let vname = self
+                        .snapshot
+                        .vaults
+                        .iter()
+                        .find(|v| &v.id == vid)
+                        .map(|v| v.name.as_str())
+                        .unwrap_or("Vault");
+                    let count = self
+                        .snapshot
+                        .items
+                        .iter()
+                        .filter(|i| &i.vault_id == vid)
+                        .count();
+                    let desc = if count == 0 {
+                        "This permanently removes this empty vault from your vault file and synced copies."
+                            .to_string()
+                    } else {
+                        format!(
+                            "This permanently removes this vault and all {} inside it from your vault and synced copies.",
+                            views::pluralize(count, "item", "items")
+                        )
+                    };
+                    views::confirm_delete_modal(
+                        self.theme_mode,
+                        format!("Delete \"{vname}\"?"),
+                        desc,
+                        Message::CancelDeleteSubVault,
+                        Message::ConfirmDeleteSubVault(vid.clone()),
+                    )
+                }
             };
             let overlay = container(modal_content)
                 .width(Length::Fill)
@@ -4407,6 +4754,24 @@ impl WssVaultApp {
             .height(Length::Fill)
             .into()
     }
+}
+
+/// Returns `true` for every direct user interaction message so activity-aware auto-lock
+/// refreshes `last_activity` on every click, typing event, navigation, copy, or reveal,
+/// while background timers/sync/favicon tasks NEVER reset the idle clock.
+fn is_user_interaction(msg: &Message) -> bool {
+    !matches!(
+        msg,
+        Message::Noop
+            | Message::TickOneSecond
+            | Message::TickMaintenance
+            | Message::DebouncedSyncFire(_)
+            | Message::SyncFinished(_)
+            | Message::FaviconsLoadedFromDisk { .. }
+            | Message::FaviconFetched { .. }
+            | Message::LockVault
+            | Message::FullLockVault
+    )
 }
 
 fn regenerate_editor_secret(f: &mut ItemEditorForm) {
@@ -4501,10 +4866,10 @@ mod tests {
         let _ = app.update(Message::DismissToast);
         assert!(!app.needs_one_second_tick());
 
-        // 2. Open New Item inline pane -> create Login with password + TOTP
+        // 2. Open New Item centered modal -> create Login with password + TOTP
         let _ = app.update(Message::OpenNewItem(ItemType::Login));
-        assert_eq!(app.main_page, MainPage::ItemEditor);
-        assert_eq!(app.active_modal, None);
+        assert_eq!(app.main_page, MainPage::Workspace);
+        assert_eq!(app.active_modal, Some(ActiveModal::ItemEditor));
         let _ = app.update(Message::EditorTitleChanged("GitHub Prod".to_string()));
         let _ = app.update(Message::EditorUsernameChanged("alex".to_string()));
         let _ = app.update(Message::EditorPasswordChanged("SuperSecret!234".to_string()));
@@ -4590,9 +4955,10 @@ Stripe,https://dashboard.stripe.com,billing@wss.io,,StripePass!2,Payments,,Banki
         assert!(app.snapshot.unlocked);
         assert_eq!(app.snapshot.items.len(), 0);
 
-        // 1. Open Universal Import via Command Palette action (renders inside unified dashboard!)
+        // 1. Open Universal Import via Command Palette action (centered modal over Workspace!)
         let _ = app.update(Message::PaletteRunAction(PaletteAction::OpenUniversalImport));
-        assert_eq!(app.main_page, MainPage::UniversalImport);
+        assert_eq!(app.main_page, MainPage::Workspace);
+        assert_eq!(app.active_modal, Some(ActiveModal::UniversalImport));
         assert_eq!(app.import_modal.step, ImportStep::PickSource);
 
         // Select Proton Pass brand tile
@@ -4629,6 +4995,7 @@ Stripe,https://dashboard.stripe.com,billing@wss.io,,StripePass!2,Payments,,Banki
         // 4. Clean close returns to Workspace & clears secrets
         let _ = app.update(Message::CloseModal);
         assert_eq!(app.main_page, MainPage::Workspace);
+        assert_eq!(app.active_modal, None);
         assert!(app.import_modal.preview.is_none());
         assert!(app.import_modal.kdbx_passphrase.is_empty());
 
@@ -4654,9 +5021,10 @@ Stripe,https://dashboard.stripe.com,billing@wss.io,,StripePass!2,Payments,,Banki
             .unwrap();
         let _ = app.update(Message::VaultOpened(Ok(snap)));
 
-        // Open Sync page (inside unified dashboard)
+        // Open Sync centered modal over Workspace
         let _ = app.update(Message::OpenCloudSyncModal);
-        assert_eq!(app.main_page, MainPage::Sync);
+        assert_eq!(app.main_page, MainPage::Workspace);
+        assert_eq!(app.active_modal, Some(ActiveModal::Sync));
         assert_eq!(app.sync_status.destinations.len(), 0);
 
         // Add Cloud #1 (Cloud Folder)
@@ -4838,23 +5206,23 @@ Stripe,https://dashboard.stripe.com,billing@wss.io,,StripePass!2,Payments,,Banki
         assert!(app.snapshot.items.is_empty());
         assert!(app.should_show_quick_start());
 
-        // Action 1: Import existing passwords -> Universal Import dashboard page
+        // Action 1: Import existing passwords -> Universal Import centered modal
         let _ = app.update(Message::OpenUniversalImportModal);
-        assert_eq!(app.main_page, MainPage::UniversalImport);
+        assert_eq!(app.active_modal, Some(ActiveModal::UniversalImport));
         assert!(!app.should_show_quick_start());
         let _ = app.update(Message::CloseModal);
         assert!(app.should_show_quick_start());
 
-        // Action 3: Set up Sync -> Sync dashboard page
+        // Action 3: Set up Sync -> Sync centered modal
         let _ = app.update(Message::OpenCloudSyncModal);
-        assert_eq!(app.main_page, MainPage::Sync);
+        assert_eq!(app.active_modal, Some(ActiveModal::Sync));
         let _ = app.update(Message::CloseModal);
         assert!(app.should_show_quick_start());
 
-        // Action 2: Add your first item -> saves 1 item -> Quick Start disappears seamlessly
+        // Action 2: Add your first item -> opens centered editor modal -> saves 1 item -> Quick Start disappears
         let _ = app.update(Message::OpenNewItem(ItemType::Login));
-        assert_eq!(app.main_page, MainPage::ItemEditor);
-        assert_eq!(app.active_modal, None);
+        assert_eq!(app.main_page, MainPage::Workspace);
+        assert_eq!(app.active_modal, Some(ActiveModal::ItemEditor));
         let _ = app.update(Message::EditorTitleChanged("Proton Mail".to_string()));
         let _ = app.update(Message::EditorUsernameChanged("alex@example.com".to_string()));
         let _ = app.update(Message::EditorPasswordChanged("StrongPass!99".to_string()));
@@ -5950,23 +6318,24 @@ Stripe,https://dashboard.stripe.com,billing@wss.io,,StripePass!2,Payments,,Banki
         let _ = app.update(Message::SettingsUiScaleChanged(1.0));
         assert!((app.scale_factor() - 1.0).abs() < f64::EPSILON);
 
-        // 2. Opening New Login renders inline (NO floating modal overlay!) with progressive sections collapsed
+        // 2. Opening New Login renders as a centered modal over Workspace with progressive sections collapsed
         let _ = app.update(Message::OpenNewItem(ItemType::Login));
-        assert_eq!(app.main_page, MainPage::ItemEditor);
-        assert_eq!(app.active_modal, None);
+        assert_eq!(app.main_page, MainPage::Workspace);
+        assert_eq!(app.active_modal, Some(ActiveModal::ItemEditor));
         {
             let f = app.editor_form.as_ref().expect("editor form open");
             assert!(!f.show_totp_section);
             assert!(!f.show_recovery_section);
             assert!(!f.show_notes_section);
             assert!(!f.has_separate_email);
+            assert_eq!(f.urls.len(), 1);
         }
 
         // Fill primary fields + expand all 3 progressive sections
         let _ = app.update(Message::EditorTitleChanged("GitHub".to_string()));
         let _ = app.update(Message::EditorUsernameChanged("octocat@example.com".to_string()));
         let _ = app.update(Message::EditorPasswordChanged("StrongPass!99".to_string()));
-        let _ = app.update(Message::EditorUrlsChanged("https://github.com".to_string()));
+        let _ = app.update(Message::EditorUrlChanged(0, "https://github.com".to_string()));
 
         let _ = app.update(Message::EditorToggleTotpSection(true));
         let _ = app.update(Message::EditorLoginTotpChanged("JBSWY3DPEHPK3PXP".to_string()));
@@ -5999,8 +6368,8 @@ Stripe,https://dashboard.stripe.com,billing@wss.io,,StripePass!2,Payments,,Banki
 
         // 3. Editing that saved item auto-expands populated progressive sections!
         let _ = app.update(Message::OpenEditSelectedItem);
-        assert_eq!(app.main_page, MainPage::ItemEditor);
-        assert_eq!(app.active_modal, None);
+        assert_eq!(app.main_page, MainPage::Workspace);
+        assert_eq!(app.active_modal, Some(ActiveModal::ItemEditor));
         {
             let f = app.editor_form.as_ref().expect("edit form open");
             assert!(f.show_totp_section, "2FA section must auto-expand when item has TOTP");
@@ -6062,20 +6431,20 @@ Stripe,https://dashboard.stripe.com,billing@wss.io,,StripePass!2,Payments,,Banki
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Real `iced_tiny_skia` render verification for the full-pane Inline Item Editor (`New Login`):
-    /// - Persistent 226px Workspace Sidebar icons visible on left (no dimming modal overlay!)
-    /// - Non-collapsed grouped hairline card + Signal Yellow `Save` CTA in fixed top bar
-    /// - Generous right margin on scrollable canvas so scrollbar NEVER overlaps any input/button!
+    /// Real `iced_tiny_skia` render verification for ALL centered workflow modals
+    /// (`ItemEditor`, `Sync`, `UniversalImport`, `ExportBackup`, `Settings`, `ConfirmDeleteItem`):
+    /// - Persistent 226px Workspace Sidebar icons stay rendered behind the subtle dark scrim
+    /// - Centered modal dialog renders cleanly with non-collapsed cards & zero scrollbar overlap!
     #[test]
-    fn test_inline_new_login_editor_tiny_skia_render_sidebar_cta_and_zero_scrollbar_overlap() {
+    fn test_centered_modals_tiny_skia_render_scrim_cards_and_zero_scrollbar_overlap() {
         use iced::advanced::layout::Limits;
         use iced::advanced::renderer as adv_renderer;
         use iced::advanced::widget::Tree;
         use iced::{Background, Color, Pixels, Rectangle, Size, mouse};
 
-        let dir = std::env::temp_dir().join(format!("wss-inline-editor-skia-{}", Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("wss-centered-modals-skia-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let vault_path = dir.join("editor-skia.wssvault");
+        let vault_path = dir.join("modals-skia.wssvault");
 
         let (mut app, _cmd) = WssVaultApp::new();
         app.prefs = AppPreferences::default();
@@ -6087,12 +6456,17 @@ Stripe,https://dashboard.stripe.com,billing@wss.io,,StripePass!2,Payments,,Banki
         app.prefs = AppPreferences::default();
         let _ = app.update(Message::DismissToast);
 
+        // Save 1 item with multiple URLs & TOTP so Workspace behind modals is fully populated
         let _ = app.update(Message::OpenNewItem(ItemType::Login));
         let _ = app.update(Message::EditorTitleChanged("GitHub".to_string()));
         let _ = app.update(Message::EditorUsernameChanged("dev@example.com".to_string()));
         let _ = app.update(Message::EditorPasswordChanged("k9#mP4!vQ2xR8wL".to_string()));
-        assert_eq!(app.main_page, MainPage::ItemEditor);
-        assert_eq!(app.active_modal, None);
+        let _ = app.update(Message::EditorUrlChanged(0, "https://github.com".to_string()));
+        let _ = app.update(Message::EditorAddUrl);
+        let _ = app.update(Message::EditorUrlChanged(1, "https://gist.github.com".to_string()));
+        let _ = app.update(Message::EditorLoginTotpChanged("JBSWY3DPEHPK3PXP".to_string()));
+        let _ = app.update(Message::EditorSave);
+        let _ = app.update(Message::DismissToast);
 
         let viewport_size = Size::new(1220.0, 780.0);
         let viewport = Rectangle::with_size(viewport_size);
@@ -6100,13 +6474,27 @@ Stripe,https://dashboard.stripe.com,billing@wss.io,,StripePass!2,Payments,,Banki
             (a.r - b.r).abs() < 0.02 && (a.g - b.g).abs() < 0.02 && (a.b - b.b).abs() < 0.02
         };
 
-        for (label, expand_all) in [("compact", false), ("expanded_scrollable", true)] {
-            if expand_all {
+        let modal_cases: &[(&str, Message)] = &[
+            ("ItemEditor", Message::OpenNewItem(ItemType::Login)),
+            ("Sync", Message::OpenCloudSyncModal),
+            ("UniversalImport", Message::OpenUniversalImportModal),
+            ("ExportBackup", Message::OpenExportBackupModal),
+            ("Settings", Message::OpenSettingsModal),
+            ("ConfirmDeleteItem", Message::RequestDeleteSelectedItem),
+        ];
+
+        for &(label, ref open_msg) in modal_cases {
+            let _ = app.update(open_msg.clone());
+            if label == "ItemEditor" {
                 let _ = app.update(Message::EditorToggleGenerator);
                 let _ = app.update(Message::EditorToggleTotpSection(true));
                 let _ = app.update(Message::EditorToggleRecoverySection(true));
                 let _ = app.update(Message::EditorToggleNotesSection(true));
             }
+            assert!(
+                app.active_modal.is_some(),
+                "{label} must open as centered ActiveModal"
+            );
 
             for mode in [ThemeMode::Dark, ThemeMode::Light] {
                 app.theme_mode = mode;
@@ -6134,85 +6522,71 @@ Stripe,https://dashboard.stripe.com,billing@wss.io,,StripePass!2,Payments,,Banki
                     &viewport,
                 );
 
-                let mut sidebar_svgs = 0usize;
-                let mut editor_cards = 0usize;
-                let mut save_cta_found = false;
-                let mut max_editor_content_right: f32 = 0.0;
+                let mut scrim_found = false;
+                let mut modal_box: Option<Rectangle> = None;
+                let mut max_inner_surface_right: f32 = 0.0;
 
                 for layer in renderer.layers() {
-                    for img in &layer.images {
-                        let b = img.bounds();
-                        assert!(b.width >= 8.0 && b.height >= 8.0);
-                        if b.x < 226.0 {
-                            sidebar_svgs += 1;
-                        }
-                    }
                     for (quad, bg) in &layer.quads {
                         let b = quad.bounds;
                         if let Background::Color(c) = *bg {
-                            // No dimmed full-window modal backdrop covering the sidebar
-                            assert!(
-                                !(b.x <= 1.0
-                                    && b.width >= viewport_size.width - 2.0
-                                    && b.height >= viewport_size.height - 2.0
-                                    && c.a < 0.99
-                                    && c.a > 0.05),
-                                "Inline editor ({label}, {mode:?}) must not render a dimmed modal backdrop!"
-                            );
-
-                            // Signal Yellow Save CTA in the fixed top bar
-                            if color_close(c, p.accent_cta())
-                                && b.x >= 226.0
-                                && b.y < 80.0
-                                && b.width >= 40.0
-                                && b.height >= 24.0
+                            // Translucent full-viewport scrim backdrop
+                            if b.x <= 1.0
+                                && b.width >= viewport_size.width - 2.0
+                                && b.height >= viewport_size.height - 2.0
+                                && c.a > 0.30
+                                && c.a < 0.85
                             {
-                                save_cta_found = true;
+                                scrim_found = true;
+                                continue;
                             }
 
-                            // Non-collapsed grouped hairline editor card inside the scrollable pane
-                            if color_close(c, p.surface())
-                                && b.x >= 226.0
-                                && b.y >= 60.0
-                                && b.width >= 400.0
-                                && b.height >= 160.0
-                            {
-                                editor_cards += 1;
+                            if !scrim_found {
+                                // Ignore base Workspace quads painted behind the modal scrim
+                                continue;
                             }
 
-                            // Track rightmost content quad inside the scrollable body (excluding full-pane canvas fill)
-                            if b.x >= 240.0
-                                && b.y >= 65.0
-                                && b.width < viewport_size.width - 240.0
-                                && c.a > 0.0
+                            // Centered modal frame (`border.width == 1.0`, radius ~14px, centered horizontally)
+                            if (quad.border.radius.top_left - 14.0).abs() < 0.5
+                                && b.width >= 380.0
+                                && b.width <= 840.0
+                                && b.x > 100.0
                             {
-                                max_editor_content_right =
-                                    max_editor_content_right.max(b.x + b.width);
+                                modal_box = Some(b);
+                                continue;
+                            }
+
+                            // Inner content cards painted on top of the modal frame
+                            if let Some(mbox) = modal_box {
+                                if color_close(c, p.surface())
+                                    && b.x >= mbox.x
+                                    && b.width >= 180.0
+                                {
+                                    max_inner_surface_right =
+                                        max_inner_surface_right.max(b.x + b.width);
+                                }
                             }
                         }
                     }
                 }
 
                 assert!(
-                    sidebar_svgs >= 14,
-                    "Inline editor ({label}, {mode:?}) missing persistent Workspace Sidebar SVG icons (got {sidebar_svgs})"
+                    scrim_found,
+                    "Centered modal ({label}, {mode:?}) must render translucent scrim backdrop"
                 );
-                assert!(
-                    editor_cards >= 1,
-                    "Inline editor ({label}, {mode:?}) grouped hairline card collapsed (got {editor_cards})"
-                );
-                assert!(
-                    save_cta_found,
-                    "Inline editor ({label}, {mode:?}) missing Signal Yellow Save CTA in top bar"
-                );
-                assert!(
-                    max_editor_content_right > 500.0
-                        && max_editor_content_right <= viewport_size.width - 24.0,
-                    "Inline editor ({label}, {mode:?}) content right edge {max_editor_content_right:.1} overlaps scrollbar zone (viewport width {:.1})",
-                    viewport_size.width
-                );
+                let mbox = modal_box.unwrap_or_else(|| {
+                    panic!("Centered modal ({label}, {mode:?}) 14px rounded dialog frame missing")
+                });
+                if label != "ConfirmDeleteItem" {
+                    assert!(
+                        max_inner_surface_right > mbox.x + 100.0
+                            && max_inner_surface_right <= mbox.x + mbox.width - 20.0,
+                        "Centered modal ({label}, {mode:?}) inner content right edge {max_inner_surface_right:.1} encroaches on scrollbar zone (modal right {:.1})",
+                        mbox.x + mbox.width
+                    );
+                }
 
-                // Also rasterize a full tiny-skia frame cleanly without panic
+                // Rasterize full tiny-skia frame cleanly without panic
                 let px = IncrementalSkiaHarness::render_fresh_full_frame(
                     &app,
                     1220,
@@ -6222,7 +6596,247 @@ Stripe,https://dashboard.stripe.com,billing@wss.io,,StripePass!2,Payments,,Banki
                 );
                 assert_eq!(px.len(), 1220 * 780 * 4);
             }
+
+            // Escape closes centered modal cleanly while preserving Workspace selection!
+            let _ = app.update(Message::EscapePressed);
+            assert_eq!(app.active_modal, None);
+            assert!(app.selected_item().is_some());
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_three_click_safe_delete_items_and_vaults() {
+        let dir = std::env::temp_dir().join(format!("wss-3click-del-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let vault_path = dir.join("delete-test.wssvault");
+
+        let (mut app, _cmd) = WssVaultApp::new();
+        let snap = app
+            .vault
+            .create_vault_file_with_kdf(&vault_path, "CorrectHorseBattery99!", test_kdf())
+            .unwrap();
+        let _ = app.update(Message::VaultOpened(Ok(snap)));
+
+        // Add one item
+        let _ = app.update(Message::OpenNewItem(ItemType::Login));
+        let _ = app.update(Message::EditorTitleChanged("Test Item".to_string()));
+        let _ = app.update(Message::EditorPasswordChanged("Secret123!".to_string()));
+        let _ = app.update(Message::EditorSave);
+        assert_eq!(app.snapshot.items.len(), 1);
+
+        // Click 1: `⋯` More menu toggles compact bar — does NOT delete!
+        let _ = app.update(Message::ToggleItemMoreMenu);
+        assert!(app.show_item_more_menu);
+        assert_eq!(app.active_modal, None);
+        assert_eq!(app.snapshot.items.len(), 1);
+
+        // Click 2: `Delete item…` opens confirmation modal — still does NOT delete!
+        let _ = app.update(Message::RequestDeleteSelectedItem);
+        assert!(!app.show_item_more_menu);
+        assert_eq!(app.active_modal, Some(ActiveModal::ConfirmDeleteItem));
+        assert_eq!(app.snapshot.items.len(), 1);
+
+        // Cancel preserves the item
+        let _ = app.update(Message::CancelDeleteSelectedItem);
+        assert_eq!(app.active_modal, None);
+        assert_eq!(app.snapshot.items.len(), 1);
+
+        // Click 1 -> Click 2 -> Click 3 (`Delete Permanently`) deletes the item!
+        let _ = app.update(Message::ToggleItemMoreMenu);
+        let _ = app.update(Message::RequestDeleteSelectedItem);
+        assert_eq!(app.active_modal, Some(ActiveModal::ConfirmDeleteItem));
+        let _ = app.update(Message::ConfirmDeleteSelectedItem);
+        assert_eq!(app.active_modal, None);
+        assert_eq!(app.snapshot.items.len(), 0);
+
+        // Vault safe delete: Request opens confirmation modal without deleting
+        let initial_vaults = app.snapshot.vaults.len();
+        let target_vid = app.snapshot.vaults[1].id.clone();
+        let _ = app.update(Message::RequestDeleteSubVault(target_vid.clone()));
+        assert_eq!(
+            app.active_modal,
+            Some(ActiveModal::ConfirmDeleteVault(target_vid.clone()))
+        );
+        assert_eq!(app.snapshot.vaults.len(), initial_vaults);
+
+        // Cancel returns to Settings without deleting
+        let _ = app.update(Message::CancelDeleteSubVault);
+        assert_eq!(app.active_modal, Some(ActiveModal::Settings));
+        assert_eq!(app.snapshot.vaults.len(), initial_vaults);
+
+        // Confirm deletes the vault cleanly
+        let _ = app.update(Message::RequestDeleteSubVault(target_vid.clone()));
+        let _ = app.update(Message::ConfirmDeleteSubVault(target_vid));
+        assert_eq!(app.active_modal, None);
+        assert_eq!(app.snapshot.vaults.len(), initial_vaults - 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_activity_aware_auto_lock_and_quick_pin_ui_flow() {
+        let dir = std::env::temp_dir().join(format!("wss-activity-pin-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let vault_path = dir.join("activity-pin.wssvault");
+
+        let (mut app, _cmd) = WssVaultApp::new();
+        let snap = app
+            .vault
+            .create_vault_file_with_kdf(&vault_path, "CorrectHorseBattery99!", test_kdf())
+            .unwrap();
+        let _ = app.update(Message::VaultOpened(Ok(snap)));
+        app.prefs = AppPreferences::default();
+        assert_eq!(app.prefs.auto_lock_seconds, 900);
+        assert_eq!(app.prefs.clipboard_clear_seconds, 20);
+
+        // Passive ticks do NOT refresh last_activity, while interactive actions DO!
+        std::thread::sleep(Duration::from_millis(30));
+        let before_tick = app.vault.last_activity_elapsed().unwrap();
+        let _ = app.update(Message::TickOneSecond);
+        let after_tick = app.vault.last_activity_elapsed().unwrap();
+        assert!(
+            after_tick >= before_tick,
+            "TickOneSecond must NOT reset idle activity timer"
+        );
+
+        let _ = app.update(Message::SearchChanged("gh".to_string()));
+        let after_search = app.vault.last_activity_elapsed().unwrap();
+        assert!(
+            after_search < before_tick,
+            "User interaction (SearchChanged) MUST refresh last_activity"
+        );
+
+        std::thread::sleep(Duration::from_millis(30));
+        let before_reveal = app.vault.last_activity_elapsed().unwrap();
+        let _ = app.update(Message::ToggleRevealField("password".to_string()));
+        assert!(
+            app.vault.last_activity_elapsed().unwrap() < before_reveal,
+            "User interaction (ToggleRevealField) MUST refresh last_activity"
+        );
+
+        // Settings timeout choices update prefs cleanly (5m/15m/30m/1h/Never & 20s/30s/60s/2m/Never)
+        for secs in [300u32, 900, 1800, 3600, 0] {
+            let _ = app.update(Message::SettingsAutoLockChanged(secs));
+            assert_eq!(app.prefs.auto_lock_seconds, secs);
+        }
+        for secs in [20u64, 30, 60, 120, 0] {
+            let _ = app.update(Message::SettingsClipboardSecondsChanged(secs));
+            assert_eq!(app.prefs.clipboard_clear_seconds, secs);
+        }
+
+        // Quick PIN UI flow: enable PIN -> Quick Lock enters PIN mode -> 3 wrong attempts force passphrase
+        app.vault
+            .set_quick_pin_with_kdf("654321", test_kdf())
+            .unwrap();
+        assert!(app.vault.is_quick_pin_enabled());
+
+        let _ = app.update(Message::LockVault);
+        assert!(!app.snapshot.unlocked);
+        assert!(app.lock_form.quick_pin_mode);
+        assert!(app.vault.is_quick_pin_enabled());
+
+        // Switching to passphrase link flips mode without wiping PIN
+        let _ = app.update(Message::LockSwitchToPassphrase);
+        assert!(!app.lock_form.quick_pin_mode);
+        assert!(app.vault.is_quick_pin_enabled());
+        let _ = app.update(Message::LockSwitchToQuickPin);
+        assert!(app.lock_form.quick_pin_mode);
+
+        // 3 wrong PIN attempts wipe Quick PIN and automatically exit quick_pin_mode
+        for _ in 0..3 {
+            let err = app
+                .vault
+                .unlock_with_quick_pin("000000")
+                .unwrap_err()
+                .to_string();
+            let _ = app.update(Message::VaultOpened(Err(err)));
+        }
+        assert!(!app.vault.is_quick_pin_enabled());
+        assert!(
+            !app.lock_form.quick_pin_mode,
+            "After 3 wrong PIN attempts, lock screen must fall back to Master Passphrase"
+        );
+
+        // Unlock with master passphrase -> enable PIN -> FullLockVault wipes PIN completely
+        let snap2 = app
+            .vault
+            .unlock_vault(&vault_path, "CorrectHorseBattery99!")
+            .unwrap();
+        let _ = app.update(Message::VaultOpened(Ok(snap2)));
+        app.vault
+            .set_quick_pin_with_kdf("654321", test_kdf())
+            .unwrap();
+        let _ = app.update(Message::FullLockVault);
+        assert!(!app.snapshot.unlocked);
+        assert!(!app.lock_form.quick_pin_mode);
+        assert!(!app.vault.is_quick_pin_enabled());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_multi_website_editor_add_remove_save_and_detail_render() {
+        let dir = std::env::temp_dir().join(format!("wss-multi-url-ui-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let vault_path = dir.join("multi-url-ui.wssvault");
+
+        let (mut app, _cmd) = WssVaultApp::new();
+        let snap = app
+            .vault
+            .create_vault_file_with_kdf(&vault_path, "CorrectHorseBattery99!", test_kdf())
+            .unwrap();
+        let _ = app.update(Message::VaultOpened(Ok(snap)));
+
+        let _ = app.update(Message::OpenNewItem(ItemType::Login));
+        let _ = app.update(Message::EditorTitleChanged("Cloud Portal".to_string()));
+        let _ = app.update(Message::EditorUrlChanged(0, "https://one.example.com".to_string()));
+        let _ = app.update(Message::EditorAddUrl);
+        let _ = app.update(Message::EditorUrlChanged(1, "https://two.example.com".to_string()));
+        let _ = app.update(Message::EditorAddUrl);
+        let _ = app.update(Message::EditorUrlChanged(2, "https://three.example.com".to_string()));
+        assert_eq!(app.editor_form.as_ref().unwrap().urls.len(), 3);
+
+        // Remove middle URL
+        let _ = app.update(Message::EditorRemoveUrl(1));
+        assert_eq!(app.editor_form.as_ref().unwrap().urls.len(), 2);
+
+        let _ = app.update(Message::EditorSave);
+        let saved = app.selected_item().unwrap();
+        match &saved.data {
+            ItemData::Login(l) => {
+                assert_eq!(
+                    l.urls,
+                    vec![
+                        "https://one.example.com".to_string(),
+                        "https://three.example.com".to_string(),
+                    ]
+                );
+            }
+            other => panic!("Expected Login, got {other:?}"),
+        }
+
+        // Re-opening editor preserves both URL rows cleanly
+        let _ = app.update(Message::OpenEditSelectedItem);
+        assert_eq!(
+            app.editor_form.as_ref().unwrap().urls,
+            vec![
+                "https://one.example.com".to_string(),
+                "https://three.example.com".to_string(),
+            ]
+        );
+        let _ = app.update(Message::CloseModal);
+
+        // Render Item Detail with multiple URLs in tiny-skia cleanly
+        let px = IncrementalSkiaHarness::render_fresh_full_frame(
+            &app,
+            1220,
+            780,
+            1.0,
+            iced::mouse::Cursor::Unavailable,
+        );
+        assert_eq!(px.len(), 1220 * 780 * 4);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

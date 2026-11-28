@@ -1,7 +1,7 @@
 use iced::widget::{
-    Space, button, checkbox, column, container, horizontal_rule, row, scrollable, text, text_input,
+    Space, button, checkbox, column, container, horizontal_rule, row, text, text_input,
 };
-use iced::{Alignment, Element, Length, Padding};
+use iced::{Alignment, Element, Length};
 
 use wss_vault_core::sync::config::{SyncBrand, SyncDestinationKind, WebDavAuthMode};
 use wss_vault_core::sync::engine::{DestinationStatus, DestinationSyncState};
@@ -9,14 +9,13 @@ use wss_vault_core::sync::engine::{DestinationStatus, DestinationSyncState};
 use crate::app::{Message, SyncDestinationForm, SyncProviderTab, WssVaultApp};
 use crate::icons::{UiIcon, sync_brand_tile, ui_icon};
 use crate::theme::{
-    FONT_MEDIUM, FONT_MONO, FONT_SEMIBOLD, ThemeMode, badge_container, canvas_container,
-    card_container, checkbox_style, chip_button, elevated_card_container,
-    ghost_button, hairline_rule, primary_button, scrollable_style, secondary_button,
-    source_tile_button, text_input_style, with_alpha,
+    FONT_MEDIUM, FONT_MONO, FONT_SEMIBOLD, ThemeMode, badge_container, card_container,
+    checkbox_style, chip_button, elevated_card_container, ghost_button, hairline_rule,
+    primary_button, secondary_button, source_tile_button, text_input_style, with_alpha,
 };
 use crate::views::{
-    SECRET_INPUT_LINE_HEIGHT, clipped_input, error_banner, field_label, format_relative_sync_time,
-    ok_banner, redraw_guarded,
+    SECRET_INPUT_LINE_HEIGHT, centered_modal_shell, clipped_input, error_banner, field_label,
+    format_relative_sync_time, ok_banner, redraw_guarded,
 };
 
 pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
@@ -44,14 +43,14 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     let header = row![
         column![
             text("Sync")
-                .size(18)
+                .size(16)
                 .font(FONT_SEMIBOLD)
                 .color(p.ink_primary()),
-            text("Connect as many cloud providers and offline USB/folder mirrors as you want. Everything is encrypted before it leaves your PC.")
-                .size(12.5)
+            text("Connect cloud providers and offline USB or folder mirrors — encrypted before leaving your PC.")
+                .size(12)
                 .color(p.ink_secondary()),
         ]
-        .spacing(4)
+        .spacing(3)
         .width(Length::Fill),
         sync_all_btn,
     ]
@@ -69,7 +68,7 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         .filter(|d| d.kind == SyncDestinationKind::OfflineMirror)
         .collect();
 
-    let mut body = column![header].spacing(18).width(Length::Fill);
+    let mut body = column![].spacing(18).width(Length::Fill);
 
     if let Some(ref err) = app.sync_page_error {
         body = body.push(error_banner(mode, err.clone()));
@@ -164,24 +163,7 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         .spacing(10),
     );
 
-    let centered = container(body.max_width(840).width(Length::Fill))
-        .width(Length::Fill)
-        .align_x(Alignment::Center);
-
-    container(
-        scrollable(centered.padding(Padding {
-            top: 20.0,
-            right: 32.0,
-            bottom: 26.0,
-            left: 26.0,
-        }))
-        .height(Length::Fill)
-        .style(scrollable_style(mode)),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .style(canvas_container(mode))
-    .into()
+    centered_modal_shell(mode, header.into(), body.into(), 800.0, 680.0)
 }
 
 #[allow(clippy::too_many_arguments)]

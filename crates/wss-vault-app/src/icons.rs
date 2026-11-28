@@ -87,6 +87,8 @@ const SVG_CLOSE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0
 
 const SVG_WARN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.4l5.8 10.4a.8.8 0 0 1-.7 1.2H2.9a.8.8 0 0 1-.7-1.2L8 2.4zM8 6.4v3.2M8 11.6h.01"/></svg>"##;
 
+const SVG_MORE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="#FFFFFF"><circle cx="3.4" cy="8" r="1.3"/><circle cx="8" cy="8" r="1.3"/><circle cx="12.6" cy="8" r="1.3"/></svg>"##;
+
 // ============================================================================
 // BRAND MARKS FOR BRAND-COLORED 32x32 ICON TILES (Universal Import + Sync)
 // Third-party brand mark vector paths are sourced from Simple Icons (CC0-1.0
@@ -357,6 +359,7 @@ pub enum UiIcon {
     Back,
     Close,
     Warn,
+    More,
 }
 
 impl UiIcon {
@@ -397,6 +400,7 @@ impl UiIcon {
             UiIcon::Back => SVG_BACK,
             UiIcon::Close => SVG_CLOSE,
             UiIcon::Warn => SVG_WARN,
+            UiIcon::More => SVG_MORE,
         }
     }
 
@@ -1164,6 +1168,7 @@ pub fn all_svg_assets() -> Vec<(&'static str, &'static [u8])> {
         ("ui:back", SVG_BACK),
         ("ui:close", SVG_CLOSE),
         ("ui:warn", SVG_WARN),
+        ("ui:more", SVG_MORE),
         ("brand:proton_pass", BRAND_PROTON_PASS),
         ("brand:google_chrome", BRAND_GOOGLE_CHROME),
         ("brand:bitwarden", BRAND_BITWARDEN),

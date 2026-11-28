@@ -1,21 +1,21 @@
 use iced::widget::{
-    Space, button, column, container, horizontal_rule, row, scrollable, text, text_input,
+    Space, button, column, container, horizontal_rule, row, text, text_input,
 };
-use iced::{Alignment, Element, Length, Padding};
+use iced::{Alignment, Element, Length};
 
 use wss_vault_core::vault::import::{DuplicatePolicy, ImportFormat};
 
 use crate::app::{ImportInputMode, ImportSourceTile, ImportStep, Message, WssVaultApp};
 use crate::icons::{BrandMark, UiIcon, brand_tile, ui_icon, vault_icon};
 use crate::theme::{
-    FONT_MEDIUM, FONT_MONO, FONT_SEMIBOLD, ThemeMode, badge_container, canvas_container,
-    card_container, chip_button, elevated_card_container, ghost_button, hairline_rule,
-    primary_button, scrollable_style, secondary_button, source_tile_button,
-    success_banner_container, text_input_style, warning_banner_container, with_alpha,
+    FONT_MEDIUM, FONT_MONO, FONT_SEMIBOLD, ThemeMode, badge_container, card_container,
+    chip_button, elevated_card_container, ghost_button, hairline_rule, primary_button,
+    secondary_button, source_tile_button, success_banner_container, text_input_style,
+    warning_banner_container, with_alpha,
 };
 use crate::views::{
-    SECRET_INPUT_LINE_HEIGHT, banner_icon_badge, clipped_input, error_banner, field_label,
-    pluralize, redraw_guarded, section_heading,
+    SECRET_INPUT_LINE_HEIGHT, banner_icon_badge, centered_modal_shell, clipped_input,
+    error_banner, field_label, pluralize, redraw_guarded, section_heading,
 };
 
 struct BrandTileMeta {
@@ -90,14 +90,14 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     let header = row![
         column![
             text("Universal Import")
-                .size(18)
+                .size(16)
                 .font(FONT_SEMIBOLD)
                 .color(p.ink_primary()),
             text("Pick your previous manager or drop any export file — 100% offline, previewed before saving.")
-                .size(12.5)
+                .size(12)
                 .color(p.ink_secondary()),
         ]
-        .spacing(4)
+        .spacing(3)
         .width(Length::Fill),
         row![
             step_pill(
@@ -125,27 +125,7 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         ImportStep::Done => view_step_done(app, mode),
     };
 
-    let page = column![header, body]
-        .spacing(18)
-        .max_width(840)
-        .width(Length::Fill);
-
-    let centered = container(page).width(Length::Fill).align_x(Alignment::Center);
-
-    container(
-        scrollable(centered.padding(Padding {
-            top: 20.0,
-            right: 32.0,
-            bottom: 26.0,
-            left: 26.0,
-        }))
-        .height(Length::Fill)
-        .style(scrollable_style(mode)),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .style(canvas_container(mode))
-    .into()
+    centered_modal_shell(mode, header.into(), body, 780.0, 680.0)
 }
 
 fn step_pill<'a>(

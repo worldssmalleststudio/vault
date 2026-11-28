@@ -2227,3 +2227,191 @@ fn test_move_item_to_vault_and_custom_vault_icon_persistence() {
     let reopened_item = reopened.items.iter().find(|i| i.id == item.id).unwrap();
     assert_eq!(reopened_item.vault_id, travel_id);
 }
+
+#[test]
+fn test_quick_pin_ram_only_lock_unlock_3_attempts_wipe_and_full_lock() {
+    use crate::vault::prefs::{load_preferences_from, save_preferences_to, AppPreferences};
+
+    let dir = tempdir().unwrap();
+    let vault_path = dir.path().join("pin-vault.wssvault");
+    let prefs_file = dir.path().join("prefs.json");
+    let master_pass = "CorrectHorseBattery99!";
+
+    let mgr = VaultManager::new();
+    let snap = mgr
+        .create_vault_file_with_kdf(&vault_path, master_pass, KdfParams::fast_for_tests())
+        .unwrap();
+    let vid = snap.vaults[0].id.clone();
+
+    mgr.create_item(VaultItemInput {
+        vault_id: vid,
+        title: "GitHub".to_string(),
+        favorite: true,
+        tags: vec!["dev".to_string()],
+        notes: String::new(),
+        backup_codes: vec![],
+        data: ItemData::Login(LoginData {
+            urls: vec![
+                "https://github.com".to_string(),
+                "https://gist.github.com".to_string(),
+            ],
+            username: "octocat".to_string(),
+            email: "octocat@example.com".to_string(),
+            password: "SuperSecretPassword!".to_string(),
+            totp: None,
+        }),
+    })
+    .unwrap();
+
+    // 1. Validation rejects short or non-digit PINs
+    assert!(mgr.set_quick_pin_with_kdf("12345", KdfParams::fast_for_tests()).is_err());
+    assert!(mgr.set_quick_pin_with_kdf("12345a", KdfParams::fast_for_tests()).is_err());
+    assert!(!mgr.is_quick_pin_enabled());
+
+    // 2. Enable 6-digit Quick PIN in RAM only
+    let pin = "482916";
+    mgr.set_quick_pin_with_kdf(pin, KdfParams::fast_for_tests())
+        .unwrap();
+    assert!(mgr.is_quick_pin_enabled());
+    let status = mgr.quick_pin_status();
+    assert!(status.enabled);
+    assert_eq!(status.failed_attempts, 0);
+    assert_eq!(status.max_attempts, 3);
+    assert_eq!(status.remaining_attempts, 3);
+
+    // 3. Verify PIN is NEVER written to .wssvault or prefs.json
+    let disk_vault = fs::read(&vault_path).unwrap();
+    assert!(
+        !disk_vault.windows(pin.len()).any(|w| w == pin.as_bytes()),
+        "Quick PIN must NEVER appear in .wssvault"
+    );
+    save_preferences_to(&prefs_file, &AppPreferences::default()).unwrap();
+    let prefs_raw = fs::read_to_string(&prefs_file).unwrap();
+    assert!(!prefs_raw.contains(pin), "Quick PIN must NEVER appear in prefs.json");
+    assert_eq!(load_preferences_from(&prefs_file).auto_lock_seconds, 900);
+
+    // 4. Quick Lock drops decrypted VaultDocument & master key from RAM, keeping QuickPinLockState
+    let in_pin_mode = mgr.quick_lock().unwrap();
+    assert!(in_pin_mode);
+    assert!(!mgr.is_unlocked(), "Quick Lock MUST drop decrypted session from RAM");
+    assert!(!mgr.get_snapshot().unwrap().unlocked);
+    assert!(mgr.is_quick_pin_enabled(), "Quick Lock keeps QuickPinLockState in RAM");
+
+    // 5. Wrong PIN attempt #1 & #2 decrement remaining attempts without wiping yet
+    assert!(mgr.unlock_with_quick_pin("000000").is_err());
+    assert!(!mgr.is_unlocked());
+    assert_eq!(mgr.quick_pin_status().failed_attempts, 1);
+    assert_eq!(mgr.quick_pin_status().remaining_attempts, 2);
+
+    assert!(mgr.unlock_with_quick_pin("111111").is_err());
+    assert!(!mgr.is_unlocked());
+    assert_eq!(mgr.quick_pin_status().failed_attempts, 2);
+    assert_eq!(mgr.quick_pin_status().remaining_attempts, 1);
+
+    // 6. Correct PIN unlocks from disk cleanly & resets failed attempt counter to 0
+    let unlocked = mgr.unlock_with_quick_pin(pin).unwrap();
+    assert!(unlocked.unlocked);
+    assert_eq!(unlocked.items.len(), 1);
+    assert_eq!(unlocked.items[0].title, "GitHub");
+    assert_eq!(mgr.quick_pin_status().failed_attempts, 0);
+
+    // 7. Quick Lock again -> 3 consecutive wrong PIN attempts MUST wipe QuickPinLockState
+    assert!(mgr.quick_lock().unwrap());
+    assert!(mgr.unlock_with_quick_pin("999999").is_err());
+    assert!(mgr.is_quick_pin_enabled());
+    assert!(mgr.unlock_with_quick_pin("888888").is_err());
+    assert!(mgr.is_quick_pin_enabled());
+    assert!(mgr.unlock_with_quick_pin("777777").is_err());
+    assert!(
+        !mgr.is_quick_pin_enabled(),
+        "3 wrong PIN attempts MUST wipe QuickPinLockState from RAM"
+    );
+    // Even the formerly correct PIN can no longer unlock
+    assert!(mgr.unlock_with_quick_pin(pin).is_err());
+    assert!(!mgr.is_unlocked());
+
+    // 8. Master passphrase still unlocks cleanly, and Full Lock wipes Quick PIN too
+    let unlocked_master = mgr.unlock_vault(&vault_path, master_pass).unwrap();
+    assert!(unlocked_master.unlocked);
+    mgr.set_quick_pin_with_kdf(pin, KdfParams::fast_for_tests())
+        .unwrap();
+    assert!(mgr.is_quick_pin_enabled());
+
+    mgr.full_lock().unwrap();
+    assert!(!mgr.is_unlocked());
+    assert!(
+        !mgr.is_quick_pin_enabled(),
+        "Full Lock MUST zeroize and drop QuickPinLockState"
+    );
+}
+
+#[test]
+fn test_proton_pass_multi_url_import_preserves_all_websites() {
+    use crate::vault::import::{DuplicatePolicy, ImportOptions, VaultMapping};
+
+    let dir = tempdir().unwrap();
+    let vault_path = dir.path().join("multi-url.wssvault");
+    let mgr = VaultManager::new();
+    mgr.create_vault_file_with_kdf(
+        &vault_path,
+        "multi-url-pass-99!",
+        KdfParams::fast_for_tests(),
+    )
+    .unwrap();
+
+    let proton_json = r#"{
+        "encrypted": false,
+        "vaults": {
+            "v1": {
+                "name": "Personal",
+                "items": [
+                    {
+                        "itemId": "i1",
+                        "state": 1,
+                        "data": {
+                            "type": "login",
+                            "metadata": { "name": "Google Workspace", "note": "" },
+                            "content": {
+                                "itemEmail": "dev@example.com",
+                                "itemUsername": "",
+                                "password": "StrongPassword!123",
+                                "urls": [
+                                    "https://accounts.google.com",
+                                    "https://mail.google.com",
+                                    "https://console.cloud.google.com"
+                                ]
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    }"#;
+
+    let opts = ImportOptions {
+        format_override: None,
+        passphrase: None,
+        vault_mapping: VaultMapping::PreserveSourceVaults,
+        duplicate_policy: DuplicatePolicy::Skip,
+    };
+    let preview = mgr
+        .preview_universal_import("data.json", proton_json.as_bytes(), &opts)
+        .unwrap();
+    assert_eq!(preview.login_count, 1);
+
+    let (_report, snap) = mgr.apply_universal_import(&preview, &opts).unwrap();
+    assert_eq!(snap.items.len(), 1);
+    match &snap.items[0].data {
+        ItemData::Login(l) => {
+            assert_eq!(
+                l.urls,
+                vec![
+                    "https://accounts.google.com".to_string(),
+                    "https://mail.google.com".to_string(),
+                    "https://console.cloud.google.com".to_string(),
+                ]
+            );
+        }
+        other => panic!("Expected Login item, got {other:?}"),
+    }
+}

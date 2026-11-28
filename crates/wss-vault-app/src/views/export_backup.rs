@@ -1,17 +1,15 @@
-use iced::widget::{
-    button, column, container, row, scrollable, text, text_input,
-};
-use iced::{Alignment, Element, Length, Padding};
+use iced::widget::{button, column, container, row, text, text_input};
+use iced::{Alignment, Element, Length};
 
 use crate::app::{Message, WssVaultApp};
 use crate::icons::vault_icon;
 use crate::theme::{
-    FONT_MEDIUM, FONT_MONO, FONT_SEMIBOLD, canvas_container, card_container, chip_button,
-    primary_button, scrollable_style, secondary_button, text_input_style,
+    FONT_MEDIUM, FONT_MONO, FONT_SEMIBOLD, card_container, chip_button, primary_button,
+    secondary_button, text_input_style,
 };
 use crate::views::{
-    SECRET_INPUT_LINE_HEIGHT, clipped_input, error_banner, field_label, ok_banner, redraw_guarded,
-    section_heading,
+    SECRET_INPUT_LINE_HEIGHT, centered_modal_shell, clipped_input, error_banner, field_label,
+    ok_banner, redraw_guarded, section_heading,
 };
 
 pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
@@ -21,14 +19,14 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
 
     let header = column![
         text("Export & Backup")
-            .size(18)
+            .size(16)
             .font(FONT_SEMIBOLD)
             .color(p.ink_primary()),
-        text("Zero lock-in: export encrypted .wssvault backups or industry-standard KeePass .kdbx archives.")
-            .size(12.5)
+        text("Export encrypted .wssvault backups or standard KeePass .kdbx archives.")
+            .size(12)
             .color(p.ink_secondary()),
     ]
-    .spacing(4);
+    .spacing(3);
 
     // Scope selector (All Vaults or single Vault with icon)
     let mut scope_row = row![
@@ -200,14 +198,12 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     .style(card_container(mode));
 
     let mut body = column![
-        header,
         column![field_label(mode, "Export Scope"), scope_row].spacing(6),
         export_wss_card,
         export_kdbx_card,
         import_wss_card,
     ]
     .spacing(16)
-    .max_width(840)
     .width(Length::Fill);
 
     if let Some(ref ok) = f.status_message {
@@ -217,20 +213,5 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         body = body.push(error_banner(mode, err.clone()));
     }
 
-    let centered = container(body).width(Length::Fill).align_x(Alignment::Center);
-
-    container(
-        scrollable(centered.padding(Padding {
-            top: 20.0,
-            right: 32.0,
-            bottom: 26.0,
-            left: 26.0,
-        }))
-        .height(Length::Fill)
-        .style(scrollable_style(mode)),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .style(canvas_container(mode))
-    .into()
+    centered_modal_shell(mode, header.into(), body.into(), 600.0, 640.0)
 }
