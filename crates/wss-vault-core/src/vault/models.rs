@@ -337,6 +337,30 @@ impl Drop for ZeroizingVaultDocument {
     }
 }
 
+pub const CANONICAL_VAULT_ICONS: &[&str] = &[
+    "home",
+    "briefcase",
+    "bank",
+    "shield",
+    "folder",
+    "key",
+    "globe",
+    "star",
+];
+
+pub fn canonical_vault_icon(icon: &str) -> &'static str {
+    match icon.trim().to_ascii_lowercase().as_str() {
+        "home" | "user" => "home",
+        "briefcase" | "work" => "briefcase",
+        "bank" | "landmark" | "banking" => "bank",
+        "shield" | "shield-alert" | "emergency" => "shield",
+        "key" => "key",
+        "globe" => "globe",
+        "star" => "star",
+        _ => "folder",
+    }
+}
+
 impl VaultDocument {
     pub fn new_default() -> Self {
         let now = Utc::now().to_rfc3339();
@@ -345,7 +369,7 @@ impl VaultDocument {
             SubVault {
                 id: personal_id.clone(),
                 name: "Personal".to_string(),
-                icon: "user".to_string(),
+                icon: "home".to_string(),
                 color_tag: "#E8CE00".to_string(),
                 created_at: now.clone(),
                 updated_at: now.clone(),
@@ -353,7 +377,7 @@ impl VaultDocument {
             SubVault {
                 id: Uuid::new_v4().to_string(),
                 name: "Banking".to_string(),
-                icon: "landmark".to_string(),
+                icon: "bank".to_string(),
                 color_tag: "#2E9E6B".to_string(),
                 created_at: now.clone(),
                 updated_at: now.clone(),
@@ -369,7 +393,7 @@ impl VaultDocument {
             SubVault {
                 id: Uuid::new_v4().to_string(),
                 name: "Emergency".to_string(),
-                icon: "shield-alert".to_string(),
+                icon: "shield".to_string(),
                 color_tag: "#D96B43".to_string(),
                 created_at: now.clone(),
                 updated_at: now.clone(),

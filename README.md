@@ -7,13 +7,13 @@ WSS Vault compiles to a single stripped native binary (~9.8 MB) with ~11.5 MB li
 ## Features
 
 - **Authenticated Encryption:** `Argon2id` v0x13 (64 MiB, `t=3`, `p=4`, 32-byte `OsRng` salt) + `XChaCha20-Poly1305` AEAD with a fresh 24-byte `OsRng` nonce per write and full header authentication as AAD (`WSSV` binary envelope).
-- **Multi-Vault Storage:** Built-in `Personal`, `Banking`, `Work`, and `Emergency` vaults (plus custom sub-vaults) inside a single portable `.wssvault` file.
+- **Multi-Vault Storage:** Built-in icon-badged `Personal`, `Banking`, `Work`, and `Emergency` vaults (plus custom sub-vaults with custom vector icons and 1-click item `Move`) inside a single portable `.wssvault` file.
 - **Logins & Password Generator:** Logins with inline TOTP, URLs, tags, notes, and an `OsRng`-backed password and Diceware-style passphrase generator with entropy scoring.
-- **2FA Authenticator:** RFC 6238 TOTP & RFC 4226 HOTP (SHA-1/256/512, 6/8 digits), live countdown grid, offline image QR decoding (`rqrr`), in-memory Wayland screen QR region capture (`slurp` + `grim`), and Google Authenticator `otpauth-migration://` protobuf import.
-- **Cards, Notes, Backup Codes & Attachments:** Dedicated Bank & Card fields, Secure Notes with custom sensitive fields, one-click Backup/Recovery Code checklists, and AEAD-encrypted file attachments (up to 10 MiB per file).
+- **2FA Authenticator:** RFC 6238 TOTP & RFC 4226 HOTP (SHA-1/256/512, 6/8 digits), live countdown-ring card grid, offline image QR decoding (`rqrr`), in-memory Wayland screen QR region capture (`slurp` + `grim`), and Google Authenticator `otpauth-migration://` protobuf import.
+- **Cards, Notes, Backup Codes & Attachments:** Dedicated Bank & Card fields, Secure Notes with custom sensitive fields, one-click Recovery Code grids, and AEAD-encrypted file attachments (up to 10 MiB per file).
 - **Safe Local Default & Portable Pendrive Mode:** Desktop installs default new vaults to local `~/Documents/WSSVault/wss-vault.wssvault` (never hidden in `~/.local/share` and never auto-picking a removable drive). When the binary itself runs from a USB pendrive beside a `.wssvault` file or a `./Vault/` / `../Vault/` folder, Portable Mode activates automatically and avoids writing host preferences.
-- **3-2-1 Zero-Knowledge Multi-Target Sync:** Simultaneously sync your encrypted `.wssvault` across **Local Primary + BYOC Cloud** (S3/R2/B2/MinIO via pure-Rust AWS SigV4, WebDAV for Nextcloud/Hetzner/Koofr, or a synced Cloud Folder) **+ Optional USB Pendrive Mirror**. Linux `st_dev` mount verification skips unplugged pendrives quietly without creating ghost directories and converges all 3 copies automatically when replugged. Includes Lock Screen Restore-from-Cloud.
-- **19-Format Offline Universal Importer:** Auto-detecting dry-run import from Chrome/Edge/Brave, Proton Pass (JSON/ZIP/CSV), Bitwarden/Vaultwarden (JSON/CSV), 1Password (`.1pux`/CSV), KeePass/KeePassXC (`.kdbx`/CSV), Apple Passwords, Firefox, LastPass, Dashlane, NordPass, Aegis, 2FAS, Ente Auth / `otpauth://` TXT, and Generic CSV.
+- **Unlimited Multi-Target BYOC Sync:** Connect as many cloud providers (Cloudflare R2, AWS S3, Backblaze B2, MinIO via pure-Rust AWS SigV4; Nextcloud/Generic WebDAV; or synced Cloud Folders) and as many offline USB pendrive or Syncthing/local folder mirrors as you want (`Vec<SyncDestination>`). Linux `st_dev` mount verification skips unplugged USB drives quietly without creating ghost directories, while a full convergence pass keeps every reachable cloud and mounted mirror 100% converged. Includes Lock Screen Restore-from-Cloud and automatic migration from legacy single-provider vaults.
+- **19-Format Offline Universal Importer:** Auto-detecting dry-run import with brand-tile source picker for Proton Pass (JSON/ZIP/CSV), Google Chrome/Edge/Brave, Bitwarden/Vaultwarden (JSON/CSV), 1Password (`.1pux`/CSV), KeePass/KeePassXC (`.kdbx`/CSV), Apple Passwords, Firefox, LastPass, Dashlane, NordPass, Aegis, 2FAS, Ente Auth / `otpauth://` TXT, and Generic CSV.
 - **No Lock-In Export:** Export encrypted `.wssvault` backups or standard KeePass KDBX4 (`.kdbx`) databases compatible with KeePassXC and KeePass2.
 
 ## Build & Test
@@ -21,7 +21,7 @@ WSS Vault compiles to a single stripped native binary (~9.8 MB) with ~11.5 MB li
 Requires a recent stable Rust toolchain (`rustc` / `cargo`).
 
 ```sh
-# Run the full test suite (47 tests)
+# Run the full test suite (54 tests)
 cargo test --workspace
 
 # Build the stripped release binary at target/release/wss-vault

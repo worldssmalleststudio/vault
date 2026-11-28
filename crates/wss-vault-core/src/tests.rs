@@ -1059,7 +1059,7 @@ async fn test_e2e_folder_byoc_sync_bidirectional_conflict_tombstone_wrong_pass_a
 
     let engine_a = SyncEngine::new();
     let test_res = engine_a
-        .test_connection(&mgr_a, sync_cfg.provider.clone().unwrap())
+        .test_destination(&mgr_a, &sync_cfg.destinations[0])
         .await
         .unwrap();
     assert!(test_res.reachable && !test_res.remote_exists);
@@ -1448,7 +1448,7 @@ async fn test_e2e_webdav_mock_server_sync_and_etag_retry() {
     let engine = SyncEngine::new();
     // 1. Test connection against empty remote (404 HEAD -> 200 OPTIONS)
     let conn1 = engine
-        .test_connection(&mgr1, dav_cfg.provider.clone().unwrap())
+        .test_destination(&mgr1, &dav_cfg.destinations[0])
         .await
         .unwrap();
     assert!(conn1.reachable);
@@ -1460,7 +1460,7 @@ async fn test_e2e_webdav_mock_server_sync_and_etag_retry() {
 
     // 3. Test connection now sees existing remote file + ETag
     let conn2 = engine
-        .test_connection(&mgr1, dav_cfg.provider.clone().unwrap())
+        .test_destination(&mgr1, &dav_cfg.destinations[0])
         .await
         .unwrap();
     assert!(conn2.reachable);
@@ -1549,7 +1549,7 @@ async fn test_e2e_s3_mock_server_sigv4_verification_and_sync() {
 
     let engine = SyncEngine::new();
     let conn = engine
-        .test_connection(&mgr1, s3_cfg.provider.clone().unwrap())
+        .test_destination(&mgr1, &s3_cfg.destinations[0])
         .await
         .unwrap();
     assert!(conn.reachable && !conn.remote_exists);
@@ -1828,14 +1828,16 @@ fn test_smart_default_vault_path_never_hides_in_local_share() {
 }
 
 // ============================================================================
-// 9. 3-2-1 MULTI-TARGET SYNC: BACKWARD COMPATIBILITY & GRACEFUL UNPLUG E2E
+// 9. UNLIMITED MULTI-TARGET SYNC: LEGACY MIGRATION, 4-WAY CONVERGENCE & UNPLUG
 // ============================================================================
 
 #[test]
-fn test_sync_config_backward_compat_without_usb_mirror() {
-    use crate::sync::config::{SyncConfig, SyncProviderConfig};
+fn test_sync_config_backward_compat_legacy_provider_and_usb_mirror_migration() {
+    use crate::sync::config::{
+        SyncBrand, SyncConfig, SyncDestinationKind, SyncProviderConfig,
+    };
 
-    // Legacy SyncConfig JSON saved before 3-2-1 Sync (no `usb_mirror`, no `cloud_enabled`)
+    // Case 1: Legacy SyncConfig JSON saved with single `provider` only
     let legacy_sync_json = r##"{
         "provider": {
             "provider": "s3",
@@ -1852,39 +1854,77 @@ fn test_sync_config_backward_compat_without_usb_mirror() {
     }"##;
 
     let parsed: SyncConfig = serde_json::from_str(legacy_sync_json)
-        .expect("Legacy SyncConfig without usb_mirror must deserialize cleanly");
-    assert!(parsed.cloud_enabled);
-    assert!(parsed.usb_mirror.is_none());
+        .expect("Legacy SyncConfig without destinations must deserialize & migrate cleanly");
+    assert_eq!(parsed.destinations.len(), 1);
     assert!(parsed.has_any_active_target());
+    assert_eq!(parsed.destinations[0].kind, SyncDestinationKind::Cloud);
+    assert_eq!(parsed.destinations[0].brand, SyncBrand::CloudflareR2);
+    assert!(parsed.destinations[0].enabled);
+    assert!(!parsed.destinations[0].is_removable_usb);
     assert!(matches!(
-        parsed.active_cloud_provider(),
-        Some(SyncProviderConfig::S3(s3)) if s3.bucket == "my-vault-bucket"
+        parsed.destinations[0].provider,
+        SyncProviderConfig::S3(ref s3) if s3.bucket == "my-vault-bucket"
     ));
-    assert!(parsed.active_usb_mirror().is_none());
     assert_eq!(parsed.auto_sync_interval_secs, 300);
+
+    // Case 2: Legacy SyncConfig JSON with BOTH `provider` + `usb_mirror` migrates into 2 destinations
+    let legacy_dual_json = r##"{
+        "provider": {
+            "provider": "webdav",
+            "url": "https://cloud.example.com/remote.php/dav/files/alex/WSSVault/wss-vault.wssvault",
+            "username": "alex",
+            "password": "secret-app-password",
+            "auth_mode": "basic"
+        },
+        "cloud_enabled": true,
+        "usb_mirror": {
+            "enabled": true,
+            "folder_path": "/run/media/user/VAULT/Vault",
+            "file_name": "wss-vault.wssvault",
+            "label": "Keychain VAULT"
+        },
+        "auto_sync_on_save": true,
+        "auto_sync_interval_secs": 600
+    }"##;
+
+    let migrated: SyncConfig = serde_json::from_str(legacy_dual_json)
+        .expect("Legacy provider + usb_mirror SyncConfig must migrate cleanly");
+    assert_eq!(migrated.destinations.len(), 2);
+    assert_eq!(migrated.destinations[0].kind, SyncDestinationKind::Cloud);
+    assert_eq!(migrated.destinations[0].brand, SyncBrand::NextcloudWebDav);
+    assert_eq!(migrated.destinations[1].kind, SyncDestinationKind::OfflineMirror);
+    assert_eq!(migrated.destinations[1].brand, SyncBrand::UsbDrive);
+    assert_eq!(migrated.destinations[1].name, "Keychain VAULT");
+    assert!(migrated.destinations[1].is_removable_usb);
+    assert_eq!(migrated.auto_sync_interval_secs, 600);
 }
 
 #[tokio::test]
-async fn test_e2e_321_sync_convergence_graceful_unplug_and_replug() {
+async fn test_e2e_unlimited_multi_target_sync_4_way_convergence_and_unplugged_usb() {
     use crate::sync::config::{
-        FolderSyncConfig, SyncConfig, SyncProviderConfig, UsbMirrorConfig,
+        FolderSyncConfig, SyncBrand, SyncConfig, SyncDestination, SyncDestinationKind,
+        SyncProviderConfig,
     };
     use crate::sync::detect::is_usb_mirror_mounted;
-    use crate::sync::engine::{CloudSyncState, SyncEngine, UsbMirrorState};
+    use crate::sync::engine::{DestinationSyncState, SyncEngine};
 
     let root = tempdir().unwrap();
     let local_vault_path = root.path().join("local-primary.wssvault");
-    let cloud_dir = root.path().join("mock-cloud");
-    let usb_mount_dir = root.path().join("sim-usb-VAULT");
+    let cloud1_dir = root.path().join("cloud-1-r2-sim");
+    let cloud2_dir = root.path().join("cloud-2-nextcloud-sim");
+    let usb1_dir = root.path().join("sim-usb-1-VAULT");
+    let usb2_dir = root.path().join("sim-usb-2-BACKUP");
     let device_b_path = root.path().join("device-b.wssvault");
-    let offline_usb_device_path = root.path().join("offline-usb-editor.wssvault");
+    let offline_usb_editor_path = root.path().join("offline-usb-editor.wssvault");
 
-    fs::create_dir_all(&cloud_dir).unwrap();
-    fs::create_dir_all(&usb_mount_dir).unwrap();
+    fs::create_dir_all(&cloud1_dir).unwrap();
+    fs::create_dir_all(&cloud2_dir).unwrap();
+    fs::create_dir_all(&usb1_dir).unwrap();
+    fs::create_dir_all(&usb2_dir).unwrap();
 
-    let passphrase = "321-sync-master-passphrase-2026";
+    let passphrase = "unlimited-sync-master-passphrase-2026";
 
-    // 1. Create Local Primary vault and configure 3-2-1 Sync (Local + Cloud + USB Mirror)
+    // 1. Create Local Primary vault & configure 4 destinations: 2 Clouds + 2 Removable USB Mirrors
     let mgr_a = VaultManager::new();
     let snap_a = mgr_a
         .create_vault_file_with_kdf(&local_vault_path, passphrase, KdfParams::fast_for_tests())
@@ -1909,48 +1949,74 @@ async fn test_e2e_321_sync_convergence_graceful_unplug_and_replug() {
         })
         .unwrap();
 
-    let cfg_321 = SyncConfig {
-        provider: Some(SyncProviderConfig::Folder(FolderSyncConfig {
-            folder_path: cloud_dir.to_string_lossy().into_owned(),
+    let dest_cloud1 = SyncDestination::new(
+        "Cloudflare R2",
+        SyncDestinationKind::Cloud,
+        SyncBrand::CloudflareR2,
+        false,
+        SyncProviderConfig::Folder(FolderSyncConfig {
+            folder_path: cloud1_dir.to_string_lossy().into_owned(),
             filename: "wss-vault.wssvault".to_string(),
-        })),
-        cloud_enabled: true,
-        usb_mirror: Some(UsbMirrorConfig {
-            enabled: true,
-            folder_path: usb_mount_dir.to_string_lossy().into_owned(),
-            file_name: "wss-vault.wssvault".to_string(),
-            label: Some("USB Vault (VAULT)".to_string()),
         }),
+    );
+    let dest_cloud2 = SyncDestination::new(
+        "Nextcloud Folder",
+        SyncDestinationKind::Cloud,
+        SyncBrand::NextcloudWebDav,
+        false,
+        SyncProviderConfig::Folder(FolderSyncConfig {
+            folder_path: cloud2_dir.to_string_lossy().into_owned(),
+            filename: "wss-vault.wssvault".to_string(),
+        }),
+    );
+    let dest_usb1 = SyncDestination::new_usb_mirror(
+        "Keychain USB 1",
+        usb1_dir.to_string_lossy().into_owned(),
+        "wss-vault.wssvault",
+    );
+    let dest_usb2 = SyncDestination::new_usb_mirror(
+        "Desk Safe USB 2",
+        usb2_dir.to_string_lossy().into_owned(),
+        "wss-vault.wssvault",
+    );
+
+    let cfg_4way = SyncConfig {
+        destinations: vec![
+            dest_cloud1.clone(),
+            dest_cloud2.clone(),
+            dest_usb1.clone(),
+            dest_usb2.clone(),
+        ],
         auto_sync_on_save: true,
         auto_sync_interval_secs: 300,
     };
-    mgr_a.configure_sync(cfg_321.clone()).unwrap();
+    mgr_a.configure_sync(cfg_4way).unwrap();
 
-    // Sync #1: All 3 mounted -> Local, Cloud, and USB all converge!
+    // Sync #1: All 4 targets mounted -> Local + Cloud1 + Cloud2 + USB1 + USB2 all converge!
     let engine_a = SyncEngine::new();
-    let res1 = engine_a.sync_now(&mgr_a, false).await.unwrap();
+    let res1 = engine_a.sync_all(&mgr_a, false).await.unwrap();
     assert!(res1.status.local_ok);
-    assert!(matches!(res1.status.cloud_state, CloudSyncState::Synced { at: Some(_) }));
-    assert!(matches!(
-        res1.status.usb_state,
-        UsbMirrorState::Synced { at: Some(_), ref label } if label == "USB Vault (VAULT)"
-    ));
+    assert_eq!(res1.status.cloud_count(), 2);
+    assert_eq!(res1.status.synced_cloud_count(), 2);
+    assert_eq!(res1.status.mirror_count(), 2);
+    assert_eq!(res1.status.synced_mirror_count(), 2);
 
-    let cloud_file = cloud_dir.join("wss-vault.wssvault");
-    let usb_file = usb_mount_dir.join("wss-vault.wssvault");
-    assert!(cloud_file.exists(), "Cloud copy must exist after 3-2-1 sync");
-    assert!(usb_file.exists(), "USB mirror copy must exist after 3-2-1 sync");
-
-    // Verify 0600 perms and WSSV ciphertext on USB copy
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = fs::metadata(&usb_file).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "USB mirror file must be written atomically with 0600 perms");
+    let cloud1_file = cloud1_dir.join("wss-vault.wssvault");
+    let cloud2_file = cloud2_dir.join("wss-vault.wssvault");
+    let usb1_file = usb1_dir.join("wss-vault.wssvault");
+    let usb2_file = usb2_dir.join("wss-vault.wssvault");
+    for f in [&cloud1_file, &cloud2_file, &usb1_file, &usb2_file] {
+        assert!(f.exists(), "Target copy {} must exist after sync_all", f.display());
+        assert_eq!(&fs::read(f).unwrap()[0..4], b"WSSV");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(f).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "Target copy must have 0600 perms");
+        }
     }
-    assert_eq!(&fs::read(&usb_file).unwrap()[0..4], b"WSSV");
 
-    // 2. Edit on Cloud (via Device B) -> next sync converges to Local AND USB!
+    // 2. Edit on Cloud #2 (via Device B) -> sync_all converges to Local, Cloud #1, USB #1, USB #2!
     let mgr_b = VaultManager::new();
     let engine_b = SyncEngine::new();
     let boot_b = engine_b
@@ -1959,7 +2025,7 @@ async fn test_e2e_321_sync_convergence_graceful_unplug_and_replug() {
             &device_b_path,
             passphrase,
             SyncConfig::cloud_only(SyncProviderConfig::Folder(FolderSyncConfig {
-                folder_path: cloud_dir.to_string_lossy().into_owned(),
+                folder_path: cloud2_dir.to_string_lossy().into_owned(),
                 filename: "wss-vault.wssvault".to_string(),
             })),
         )
@@ -1968,10 +2034,10 @@ async fn test_e2e_321_sync_convergence_graceful_unplug_and_replug() {
     mgr_b
         .create_item(VaultItemInput {
             vault_id: boot_b.vaults[0].id.clone(),
-            title: "Cloud Item 2".to_string(),
+            title: "Cloud2 Item".to_string(),
             favorite: false,
-            tags: vec!["cloud".to_string()],
-            notes: "Added on Device B".to_string(),
+            tags: vec!["cloud2".to_string()],
+            notes: "Added on Device B via Cloud 2".to_string(),
             backup_codes: vec![],
             data: ItemData::SecureNote(SecureNoteData {
                 document_type: "Note".to_string(),
@@ -1979,28 +2045,22 @@ async fn test_e2e_321_sync_convergence_graceful_unplug_and_replug() {
             }),
         })
         .unwrap();
-    engine_b.sync_now(&mgr_b, false).await.unwrap();
+    engine_b.sync_all(&mgr_b, false).await.unwrap();
 
-    let res2 = engine_a.sync_now(&mgr_a, false).await.unwrap();
-    assert_eq!(res2.snapshot.items.len(), 2);
-    assert!(res2.snapshot.items.iter().any(|i| i.title == "Cloud Item 2"));
-    // Verify USB also received Cloud Item 2
-    let usb_check = VaultManager::new();
-    let usb_snap = usb_check.unlock_vault(&usb_file, passphrase).unwrap();
-    assert_eq!(usb_snap.items.len(), 2);
-    assert!(usb_snap.items.iter().any(|i| i.title == "Cloud Item 2"));
-
-    // 3. Edit directly on USB copy -> next sync pulls from USB into Local AND re-pushes to Cloud!
-    fs::copy(&usb_file, &offline_usb_device_path).unwrap();
+    // 3. Also edit directly on USB #2 (destination #4!) -> full convergence pass must re-push
+    //    USB #2's item back to Cloud #1, Cloud #2, AND USB #1 in the exact same sync_all run!
+    fs::copy(&usb2_file, &offline_usb_editor_path).unwrap();
     let mgr_usb = VaultManager::new();
-    let usb_edit_snap = mgr_usb.unlock_vault(&offline_usb_device_path, passphrase).unwrap();
+    let usb_edit_snap = mgr_usb
+        .unlock_vault(&offline_usb_editor_path, passphrase)
+        .unwrap();
     mgr_usb
         .create_item(VaultItemInput {
             vault_id: usb_edit_snap.vaults[0].id.clone(),
-            title: "USB Offline Item 3".to_string(),
+            title: "USB2 Offline Item".to_string(),
             favorite: false,
-            tags: vec!["usb".to_string()],
-            notes: "Added directly on pendrive".to_string(),
+            tags: vec!["usb2".to_string()],
+            notes: "Added offline on USB 2".to_string(),
             backup_codes: vec![],
             data: ItemData::SecureNote(SecureNoteData {
                 document_type: "Note".to_string(),
@@ -2008,37 +2068,49 @@ async fn test_e2e_321_sync_convergence_graceful_unplug_and_replug() {
             }),
         })
         .unwrap();
-    fs::copy(&offline_usb_device_path, &usb_file).unwrap();
+    fs::copy(&offline_usb_editor_path, &usb2_file).unwrap();
 
-    let res3 = engine_a.sync_now(&mgr_a, false).await.unwrap();
-    assert_eq!(res3.snapshot.items.len(), 3);
-    assert!(res3.snapshot.items.iter().any(|i| i.title == "USB Offline Item 3"));
-    // Verify Cloud ALSO converged with USB Offline Item 3 in the same sync!
-    let cloud_check = VaultManager::new();
-    let cloud_snap = cloud_check.unlock_vault(&cloud_file, passphrase).unwrap();
-    assert_eq!(
-        cloud_snap.items.len(),
-        3,
-        "Cloud must converge with newer items merged from USB mirror"
-    );
-    assert!(cloud_snap.items.iter().any(|i| i.title == "USB Offline Item 3"));
+    let res2 = engine_a.sync_all(&mgr_a, false).await.unwrap();
+    assert_eq!(res2.snapshot.items.len(), 3);
+    assert!(res2.snapshot.items.iter().any(|i| i.title == "Cloud2 Item"));
+    assert!(res2.snapshot.items.iter().any(|i| i.title == "USB2 Offline Item"));
 
-    // 4. UNPLUG USB DRIVE: remove simulated USB mount folder, add new Local item, sync!
-    fs::remove_dir_all(&usb_mount_dir).unwrap();
-    assert!(!usb_mount_dir.exists());
-    assert!(!is_usb_mirror_mounted(&usb_mount_dir));
+    // Verify ALL 4 remote targets converged to 3 items in a single sync_all!
+    let verifier = VaultManager::new();
+    for (label, f) in [
+        ("Cloud1", &cloud1_file),
+        ("Cloud2", &cloud2_file),
+        ("USB1", &usb1_file),
+        ("USB2", &usb2_file),
+    ] {
+        let snap = verifier.unlock_vault(f, passphrase).unwrap();
+        assert_eq!(
+            snap.items.len(),
+            3,
+            "{label} must converge to all 3 items in a single sync_all run"
+        );
+        assert!(snap.items.iter().any(|i| i.title == "Cloud2 Item"));
+        assert!(snap.items.iter().any(|i| i.title == "USB2 Offline Item"));
+    }
+
+    // 4. UNPLUG USB #1 ONLY: USB #1 skips quietly without ghost dir while Cloud #1, Cloud #2, AND USB #2 all sync!
+    fs::remove_dir_all(&usb1_dir).unwrap();
+    assert!(!usb1_dir.exists());
+    assert!(!is_usb_mirror_mounted(&usb1_dir));
     assert!(
-        !is_usb_mirror_mounted(std::path::Path::new("/run/media/__wss_nonexistent_user__/VAULT/Vault")),
+        !is_usb_mirror_mounted(std::path::Path::new(
+            "/run/media/__wss_nonexistent_user__/VAULT/Vault"
+        )),
         "Unmounted /run/media path must report as not mounted"
     );
 
     mgr_a
         .create_item(VaultItemInput {
             vault_id: vid_a.clone(),
-            title: "Created While USB Unplugged".to_string(),
+            title: "Created While USB1 Unplugged".to_string(),
             favorite: false,
-            tags: vec!["unplugged-test".to_string()],
-            notes: "Should sync to Cloud cleanly while USB is unplugged".to_string(),
+            tags: vec![],
+            notes: String::new(),
             backup_codes: vec![],
             data: ItemData::SecureNote(SecureNoteData {
                 document_type: "Note".to_string(),
@@ -2048,85 +2120,110 @@ async fn test_e2e_321_sync_convergence_graceful_unplug_and_replug() {
         .unwrap();
 
     let res_unplugged = engine_a
-        .sync_now(&mgr_a, false)
+        .sync_all(&mgr_a, false)
         .await
-        .expect("Sync must succeed cleanly when USB mirror is unplugged");
-    assert!(res_unplugged.status.local_ok);
-    assert!(matches!(
-        res_unplugged.status.cloud_state,
-        CloudSyncState::Synced { at: Some(_) }
-    ));
-    assert!(matches!(
-        res_unplugged.status.usb_state,
-        UsbMirrorState::Unplugged { ref label } if label == "USB Vault (VAULT)"
-    ));
+        .expect("Sync must succeed cleanly when one USB mirror is unplugged");
+    assert_eq!(res_unplugged.status.synced_cloud_count(), 2);
+    assert_eq!(res_unplugged.status.synced_mirror_count(), 1);
+    assert_eq!(res_unplugged.status.unplugged_mirror_count(), 1);
+    assert!(res_unplugged.status.last_error.is_none());
     assert!(
-        res_unplugged.status.last_error.is_none(),
-        "Unplugged USB must NOT produce an error"
+        !usb1_dir.exists(),
+        "Sync MUST NOT create a ghost directory at the unmounted USB #1 path"
     );
-    assert!(
-        !usb_mount_dir.exists(),
-        "Sync MUST NOT create a ghost directory at the unmounted USB path"
-    );
-    // Cloud already has item #4
-    let cloud_snap_4 = cloud_check.unlock_vault(&cloud_file, passphrase).unwrap();
-    assert_eq!(cloud_snap_4.items.len(), 4);
+    let usb1_st = res_unplugged
+        .status
+        .destinations
+        .iter()
+        .find(|d| d.id == dest_usb1.id)
+        .unwrap();
+    assert_eq!(usb1_st.state, DestinationSyncState::Unplugged);
 
-    // 5. PLUG USB BACK IN: recreate mount directory -> next sync merges & updates USB cleanly!
-    fs::create_dir_all(&usb_mount_dir).unwrap();
-    assert!(is_usb_mirror_mounted(&usb_mount_dir));
+    for f in [&cloud1_file, &cloud2_file, &usb2_file] {
+        let snap = verifier.unlock_vault(f, passphrase).unwrap();
+        assert_eq!(snap.items.len(), 4);
+    }
 
-    let res_replugged = engine_a.sync_now(&mgr_a, false).await.unwrap();
-    assert!(matches!(
-        res_replugged.status.cloud_state,
-        CloudSyncState::Synced { at: Some(_) }
-    ));
-    assert!(matches!(
-        res_replugged.status.usb_state,
-        UsbMirrorState::Synced { at: Some(_), .. }
-    ));
-
-    let usb_snap_4 = usb_check.unlock_vault(&usb_file, passphrase).unwrap();
-    assert_eq!(
-        usb_snap_4.items.len(),
-        4,
-        "Re-plugged USB must receive all Local/Cloud edits made while unplugged"
-    );
-    assert!(usb_snap_4
+    // 5. Re-plug USB #1 and run `sync_single(&dest_usb1.id)` -> USB #1 catches up to 4 items!
+    fs::create_dir_all(&usb1_dir).unwrap();
+    let res_single = engine_a
+        .sync_single(&mgr_a, &dest_usb1.id, false)
+        .await
+        .unwrap();
+    assert_eq!(res_single.status.synced_mirror_count(), 2);
+    let usb1_snap = verifier.unlock_vault(&usb1_file, passphrase).unwrap();
+    assert_eq!(usb1_snap.items.len(), 4);
+    assert!(usb1_snap
         .items
         .iter()
-        .any(|i| i.title == "Created While USB Unplugged"));
+        .any(|i| i.title == "Created While USB1 Unplugged"));
+}
 
-    // 6. USB-Mirror-Only mode (Cloud disabled, USB enabled): works mounted & skips quietly unplugged
-    let usb_only_cfg = SyncConfig {
-        provider: None,
-        cloud_enabled: false,
-        usb_mirror: Some(UsbMirrorConfig {
-            enabled: true,
-            folder_path: usb_mount_dir.to_string_lossy().into_owned(),
-            file_name: "wss-vault.wssvault".to_string(),
-            label: Some("USB Vault (VAULT)".to_string()),
-        }),
-        auto_sync_on_save: true,
-        auto_sync_interval_secs: 300,
+#[test]
+fn test_move_item_to_vault_and_custom_vault_icon_persistence() {
+    let dir = tempdir().unwrap();
+    let vault_path = dir.path().join("move-icon.wssvault");
+    let mgr = VaultManager::new();
+
+    let snap = mgr
+        .create_vault_file_with_kdf(
+            &vault_path,
+            "move-item-test-pass-99",
+            KdfParams::fast_for_tests(),
+        )
+        .unwrap();
+
+    // Verify canonical starter vault icons
+    let icon_for = |name: &str| {
+        snap.vaults
+            .iter()
+            .find(|v| v.name == name)
+            .unwrap()
+            .icon
+            .clone()
     };
-    mgr_a.configure_sync(usb_only_cfg).unwrap();
-    let res_usb_only = engine_a.sync_now(&mgr_a, false).await.unwrap();
-    assert_eq!(res_usb_only.status.cloud_state, CloudSyncState::Disabled);
-    assert!(matches!(
-        res_usb_only.status.usb_state,
-        UsbMirrorState::Synced { at: Some(_), .. }
-    ));
+    assert_eq!(icon_for("Personal"), "home");
+    assert_eq!(icon_for("Banking"), "bank");
+    assert_eq!(icon_for("Work"), "briefcase");
+    assert_eq!(icon_for("Emergency"), "shield");
 
-    fs::remove_dir_all(&usb_mount_dir).unwrap();
-    let res_usb_only_unplugged = engine_a.sync_now(&mgr_a, false).await.unwrap();
-    assert_eq!(
-        res_usb_only_unplugged.status.cloud_state,
-        CloudSyncState::Disabled
-    );
-    assert!(matches!(
-        res_usb_only_unplugged.status.usb_state,
-        UsbMirrorState::Unplugged { .. }
-    ));
-    assert!(!usb_mount_dir.exists());
+    // Create custom vault with explicit icon key ("globe")
+    let snap = mgr
+        .create_sub_vault("Travel".to_string(), "globe".to_string(), "#3B82A6".to_string())
+        .unwrap();
+    let personal_id = snap.vaults.iter().find(|v| v.name == "Personal").unwrap().id.clone();
+    let travel_vault = snap.vaults.iter().find(|v| v.name == "Travel").unwrap();
+    assert_eq!(travel_vault.icon, "globe");
+    let travel_id = travel_vault.id.clone();
+
+    // Create item in Personal, then move it to Travel
+    let (item, _) = mgr
+        .create_item(VaultItemInput {
+            vault_id: personal_id.clone(),
+            title: "Airline Miles".to_string(),
+            favorite: false,
+            tags: vec![],
+            notes: String::new(),
+            backup_codes: vec![],
+            data: ItemData::SecureNote(SecureNoteData {
+                document_type: "Note".to_string(),
+                fields: vec![],
+            }),
+        })
+        .unwrap();
+    assert_eq!(item.vault_id, personal_id);
+
+    let moved_snap = mgr.move_item_to_vault(&item.id, &travel_id).unwrap();
+    let moved_item = moved_snap.items.iter().find(|i| i.id == item.id).unwrap();
+    assert_eq!(moved_item.vault_id, travel_id);
+
+    // Lock and reopen from disk to verify both move and custom icon persisted atomically
+    mgr.lock().unwrap();
+    let reopened = mgr
+        .unlock_vault(&vault_path, "move-item-test-pass-99")
+        .unwrap();
+    let reopened_travel = reopened.vaults.iter().find(|v| v.id == travel_id).unwrap();
+    assert_eq!(reopened_travel.icon, "globe");
+    let reopened_item = reopened.items.iter().find(|i| i.id == item.id).unwrap();
+    assert_eq!(reopened_item.vault_id, travel_id);
 }

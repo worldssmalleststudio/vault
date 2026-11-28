@@ -101,6 +101,7 @@ impl ThemeMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WssPalette {
     pub canvas_hex: &'static str,
+    pub rail_hex: &'static str,
     pub surface_hex: &'static str,
     pub elevated_hex: &'static str,
     pub hover_hex: &'static str,
@@ -121,6 +122,7 @@ pub struct WssPalette {
 impl WssPalette {
     pub const DARK: Self = Self {
         canvas_hex: "#111113",
+        rail_hex: "#141417",
         surface_hex: "#18181B",
         elevated_hex: "#202024",
         hover_hex: "#25252A",
@@ -140,6 +142,7 @@ impl WssPalette {
 
     pub const LIGHT: Self = Self {
         canvas_hex: "#F7F7F5",
+        rail_hex: "#F2F2EF",
         surface_hex: "#FFFFFF",
         elevated_hex: "#EFEFED",
         hover_hex: "#E8E8E4",
@@ -158,9 +161,10 @@ impl WssPalette {
     };
 
     #[cfg(test)]
-    pub fn all_hex_tokens(&self) -> [&'static str; 16] {
+    pub fn all_hex_tokens(&self) -> [&'static str; 17] {
         [
             self.canvas_hex,
+            self.rail_hex,
             self.surface_hex,
             self.elevated_hex,
             self.hover_hex,
@@ -181,6 +185,9 @@ impl WssPalette {
 
     pub fn canvas(&self) -> Color {
         hex_color(self.canvas_hex)
+    }
+    pub fn rail(&self) -> Color {
+        hex_color(self.rail_hex)
     }
     pub fn surface(&self) -> Color {
         hex_color(self.surface_hex)
@@ -243,6 +250,7 @@ impl WssPalette {
 }
 
 /// Curated vault color tags — zero purple/indigo, zero pure black.
+#[cfg(test)]
 pub const VAULT_COLOR_PRESETS: &[(&str, &str)] = &[
     ("Signal", "#E8CE00"),
     ("Emerald", "#2E9E6B"),
@@ -325,7 +333,21 @@ pub fn sidebar_container(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style
     let p = mode.palette();
     move |_| container::Style {
         text_color: Some(p.ink_primary()),
-        background: Some(Background::Color(p.surface())),
+        background: Some(Background::Color(p.rail())),
+        border: Border {
+            color: p.border_subtle(),
+            width: 1.0,
+            radius: Radius::from(0.0),
+        },
+        shadow: Shadow::default(),
+    }
+}
+
+pub fn list_pane_container(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
+    let p = mode.palette();
+    move |_| container::Style {
+        text_color: Some(p.ink_primary()),
+        background: Some(Background::Color(p.canvas())),
         border: Border {
             color: p.border_subtle(),
             width: 1.0,
@@ -343,9 +365,130 @@ pub fn card_container(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
         border: Border {
             color: p.border_subtle(),
             width: 1.0,
-            radius: Radius::from(10.0),
+            radius: Radius::from(12.0),
         },
         shadow: Shadow::default(),
+    }
+}
+
+pub fn monogram_container(mode: ThemeMode, radius: f32) -> impl Fn(&Theme) -> container::Style {
+    let p = mode.palette();
+    move |_| container::Style {
+        text_color: Some(p.ink_primary()),
+        background: Some(Background::Color(p.elevated())),
+        border: Border {
+            color: p.border_subtle(),
+            width: 1.0,
+            radius: Radius::from(radius),
+        },
+        shadow: Shadow::default(),
+    }
+}
+
+pub fn mini_chip_container(
+    bg: Color,
+    fg: Color,
+    border_col: Color,
+) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        text_color: Some(fg),
+        background: Some(Background::Color(bg)),
+        border: Border {
+            color: border_col,
+            width: 1.0,
+            radius: Radius::from(6.0),
+        },
+        shadow: Shadow::default(),
+    }
+}
+
+pub fn sync_card_button(
+    mode: ThemeMode,
+    active: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let p = mode.palette();
+    move |_, status| {
+        let (bg, border_col) = if active {
+            (p.elevated(), p.border_strong())
+        } else {
+            match status {
+                button::Status::Active => (p.surface(), p.border_subtle()),
+                button::Status::Hovered | button::Status::Pressed => {
+                    (p.surface(), p.border_strong())
+                }
+                button::Status::Disabled => (p.surface(), p.border_subtle()),
+            }
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: p.ink_primary(),
+            border: Border {
+                color: border_col,
+                width: 1.0,
+                radius: Radius::from(10.0),
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+pub fn source_tile_button(
+    mode: ThemeMode,
+    selected: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let p = mode.palette();
+    move |_, status| {
+        let (bg, border_col) = if selected {
+            (p.elevated(), p.accent_highlight())
+        } else {
+            match status {
+                button::Status::Active => (p.surface(), p.border_subtle()),
+                button::Status::Hovered | button::Status::Pressed => {
+                    (p.surface(), p.border_strong())
+                }
+                button::Status::Disabled => (p.surface(), p.border_subtle()),
+            }
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: p.ink_primary(),
+            border: Border {
+                color: border_col,
+                width: 1.0,
+                radius: Radius::from(10.0),
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+pub fn code_pill_button(
+    mode: ThemeMode,
+    used: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let p = mode.palette();
+    move |_, status| {
+        let (bg, border_col, text_col) = if used {
+            (p.canvas(), p.border_subtle(), p.ink_muted())
+        } else {
+            match status {
+                button::Status::Active => (p.canvas(), p.border_subtle(), p.ink_primary()),
+                button::Status::Hovered | button::Status::Pressed => {
+                    (p.elevated(), p.border_strong(), p.ink_primary())
+                }
+                button::Status::Disabled => (p.canvas(), p.border_subtle(), p.ink_muted()),
+            }
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: text_col,
+            border: Border {
+                color: border_col,
+                width: 1.0,
+                radius: Radius::from(7.0),
+            },
+            shadow: Shadow::default(),
+        }
     }
 }
 
@@ -404,19 +547,6 @@ pub fn badge_container(
         border: Border {
             color: border_col,
             width: 1.0,
-            radius: Radius::from(999.0),
-        },
-        shadow: Shadow::default(),
-    }
-}
-
-pub fn dot_container(color: Color) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style {
-        text_color: None,
-        background: Some(Background::Color(color)),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
             radius: Radius::from(999.0),
         },
         shadow: Shadow::default(),

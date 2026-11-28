@@ -1,6 +1,6 @@
 use iced::widget::{
-    Space, button, checkbox, column, container, horizontal_rule, progress_bar, row, scrollable,
-    text, text_input,
+    Space, button, column, container, horizontal_rule, progress_bar, row, scrollable, text,
+    text_input,
 };
 use iced::{Alignment, Element, Length};
 
@@ -8,14 +8,16 @@ use wss_vault_core::otp::rfc::OtpType;
 use wss_vault_core::vault::models::{ItemData, ItemType, VaultItemView};
 
 use crate::app::{Message, WssVaultApp};
+use crate::icons::{UiIcon, ui_icon, vault_icon};
 use crate::theme::{
-    FONT_MEDIUM, FONT_MONO, FONT_SEMIBOLD, badge_container, canvas_container, card_container,
-    checkbox_style, danger_button, elevated_card_container, ghost_button, hairline_rule,
-    otp_progress_style, primary_button, scrollable_style, secondary_button, text_input_style,
+    FONT_MEDIUM, FONT_MONO, FONT_SEMIBOLD, ThemeMode, badge_container, canvas_container,
+    card_container, chip_button, code_pill_button, danger_button, elevated_card_container,
+    ghost_button, hairline_rule, otp_progress_style, primary_button, scrollable_style,
+    secondary_button, text_input_style,
 };
 use crate::views::{
     brand_svg, clipped_input, copyable_field_row, field_label, format_bytes, format_otp_code,
-    item_type_label, section_heading,
+    format_relative_sync_time, monogram_badge, section_heading,
 };
 
 pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
@@ -68,86 +70,178 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         .into();
     };
 
-    let vault_name = app
-        .snapshot
-        .vaults
-        .iter()
-        .find(|v| v.id == item.vault_id)
-        .map(|v| v.name.as_str())
-        .unwrap_or("Vault");
+    let item_vault = app.snapshot.vaults.iter().find(|v| v.id == item.vault_id);
+    let vault_name = item_vault.map(|v| v.name.as_str()).unwrap_or("Vault");
+    let vault_icon_key = item_vault.map(|v| v.icon.as_str()).unwrap_or("folder");
+    let updated_rel = format_relative_sync_time(Some(item.updated_at.as_str()));
 
-    // Header Row
+    // Header Actions: Star, Move, Edit, Delete
     let delete_controls: Element<'_, Message> = if app.confirm_delete_item {
         row![
             button(text("Confirm Delete").size(12).font(FONT_SEMIBOLD))
-                .padding([7, 12])
+                .padding([7, 11])
                 .style(danger_button(mode))
                 .on_press(Message::ConfirmDeleteSelectedItem),
             button(text("Cancel").size(12))
-                .padding([7, 10])
+                .padding([7, 9])
                 .style(ghost_button(mode))
                 .on_press(Message::CancelDeleteSelectedItem),
         ]
         .spacing(6)
         .into()
     } else {
-        button(text("Delete").size(12).font(FONT_MEDIUM))
-            .padding([7, 12])
+        button(ui_icon(UiIcon::Trash, 13.5, p.status_danger()))
+            .padding([7, 9])
             .style(danger_button(mode))
             .on_press(Message::RequestDeleteSelectedItem)
             .into()
     };
 
+    let vault_pill = container(
+        row![
+            vault_icon(vault_icon_key, 11.0, p.ink_secondary()),
+            text(vault_name)
+                .size(11)
+                .font(FONT_MEDIUM)
+                .color(p.ink_secondary()),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .padding([3, 9])
+    .style(badge_container(
+        p.surface(),
+        p.ink_secondary(),
+        p.border_subtle(),
+    ));
+
     let header = row![
-        column![
-            row![
+        row![
+            monogram_badge(mode, &item.title, 42.0),
+            column![
                 text(&item.title)
-                    .size(20)
+                    .size(17)
                     .font(FONT_SEMIBOLD)
                     .color(p.ink_primary()),
-                container(
-                    text(item_type_label(item.item_type))
-                        .size(11)
-                        .font(FONT_MEDIUM)
-                        .color(p.ink_secondary()),
-                )
-                .padding([3, 8])
-                .style(badge_container(
-                    p.elevated(),
-                    p.ink_secondary(),
-                    p.border_subtle(),
-                )),
+                row![
+                    vault_pill,
+                    text(format!("Updated {updated_rel}"))
+                        .size(11.5)
+                        .color(p.ink_muted()),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
             ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-            text(format!("Vault: {vault_name}"))
-                .size(12)
-                .color(p.ink_muted()),
+            .spacing(4),
         ]
-        .spacing(3)
+        .spacing(13)
+        .align_y(Alignment::Center)
         .width(Length::Fill),
-        button(
-            text(if item.favorite { "★ Starred" } else { "☆ Star" })
-                .size(12)
-                .font(FONT_MEDIUM),
-        )
-        .padding([7, 12])
+        button(ui_icon(
+            if item.favorite {
+                UiIcon::StarFilled
+            } else {
+                UiIcon::Star
+            },
+            14.0,
+            if item.favorite {
+                p.accent_highlight()
+            } else {
+                p.ink_secondary()
+            },
+        ))
+        .padding([7, 9])
         .style(secondary_button(mode))
         .on_press(Message::ToggleFavorite(item.id.clone())),
-        button(text("Edit").size(12).font(FONT_MEDIUM))
-            .padding([7, 12])
-            .style(secondary_button(mode))
-            .on_press(Message::OpenEditSelectedItem),
+        button(
+            row![
+                ui_icon(UiIcon::Move, 13.0, p.ink_secondary()),
+                text("Move").size(12).font(FONT_MEDIUM),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([7, 11])
+        .style(chip_button(mode, app.show_move_vault_picker))
+        .on_press(Message::ToggleMoveVaultPicker),
+        button(
+            row![
+                ui_icon(UiIcon::Edit, 13.0, p.ink_secondary()),
+                text("Edit").size(12).font(FONT_MEDIUM),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([7, 11])
+        .style(secondary_button(mode))
+        .on_press(Message::OpenEditSelectedItem),
         delete_controls,
     ]
-    .spacing(8)
+    .spacing(6)
     .align_y(Alignment::Center);
 
-    let mut content = column![header, horizontal_rule(1).style(hairline_rule(mode))]
-        .spacing(16)
-        .width(Length::Fill);
+    let mut content = column![header].spacing(18).width(Length::Fill);
 
-    // Live OTP card if item has TOTP/HOTP
+    // Inline 1-Click Move-to-Vault Picker Bar
+    if app.show_move_vault_picker {
+        let mut vault_btns = row![
+            text("Move to vault:")
+                .size(12)
+                .font(FONT_MEDIUM)
+                .color(p.ink_secondary()),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        for v in &app.snapshot.vaults {
+            let is_current = v.id == item.vault_id;
+            let tint = if is_current {
+                p.ink_primary()
+            } else {
+                p.ink_secondary()
+            };
+            vault_btns = vault_btns.push(
+                button(
+                    row![
+                        vault_icon(&v.icon, 12.0, tint),
+                        text(&v.name).size(11.5).font(FONT_MEDIUM),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                )
+                .padding([5, 10])
+                .style(chip_button(mode, is_current))
+                .on_press(Message::MoveSelectedItemToVault(v.id.clone())),
+            );
+        }
+
+        content = content.push(
+            container(
+                row![
+                    scrollable(vault_btns)
+                        .direction(scrollable::Direction::Horizontal(
+                            scrollable::Scrollbar::new().width(4).scroller_width(4),
+                        ))
+                        .width(Length::Fill)
+                        .style(scrollable_style(mode)),
+                    button(ui_icon(UiIcon::Close, 12.0, p.ink_secondary()))
+                        .padding([4, 6])
+                        .style(ghost_button(mode))
+                        .on_press(Message::ToggleMoveVaultPicker),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([10, 14])
+            .style(elevated_card_container(mode)),
+        );
+    }
+
+    // Grouped Hairline Field Card (ONE cohesive rounded card separated by crisp 1px dividers)
+    content = content.push(grouped_item_fields_card(app, item));
+
+    // Inline Live One-Time Code Card
     if let Some(live_entry) = app.live_otp_for_item(&item.id) {
         let live = &live_entry.live;
         let urgent = live.otp_type == OtpType::Totp && live.remaining_seconds <= 5;
@@ -157,40 +251,21 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
             1.0
         };
 
-        let mut otp_top = row![
-            column![
-                field_label(
-                    mode,
-                    if live.otp_type == OtpType::Totp {
-                        "LIVE 2FA CODE (TOTP)"
-                    } else {
-                        "COUNTER 2FA CODE (HOTP)"
-                    }
-                ),
-                text(format_otp_code(&live.code))
-                    .size(28)
+        let mut right_actions = row![].spacing(10).align_y(Alignment::Center);
+
+        if live.otp_type == OtpType::Totp {
+            right_actions = right_actions.push(
+                text(format!("{}s", live.remaining_seconds))
+                    .size(12)
                     .font(FONT_MONO)
                     .color(if urgent {
                         p.status_warn()
                     } else {
-                        p.ink_primary()
+                        p.ink_secondary()
                     }),
-            ]
-            .spacing(4)
-            .width(Length::Fill),
-            button(text("Copy Code").size(12).font(FONT_SEMIBOLD))
-                .padding([8, 14])
-                .style(primary_button(mode))
-                .on_press(Message::CopySecret {
-                    label: "2FA Code".to_string(),
-                    value: live.code.clone(),
-                }),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center);
-
-        if live.otp_type == OtpType::Hotp {
-            otp_top = otp_top.push(
+            );
+        } else {
+            right_actions = right_actions.push(
                 button(text("Next Counter").size(12).font(FONT_MEDIUM))
                     .padding([8, 12])
                     .style(secondary_button(mode))
@@ -198,65 +273,86 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
             );
         }
 
-        let mut otp_card_col = column![otp_top].spacing(10);
+        right_actions = right_actions.push(
+            button(text("Copy Code").size(12).font(FONT_SEMIBOLD))
+                .padding([8, 14])
+                .style(primary_button(mode))
+                .on_press(Message::CopySecret {
+                    label: "2FA Code".to_string(),
+                    value: live.code.clone(),
+                }),
+        );
+
+        let otp_top = row![
+            column![
+                field_label(
+                    mode,
+                    if live.otp_type == OtpType::Totp {
+                        "One-Time Code"
+                    } else {
+                        "Counter One-Time Code (HOTP)"
+                    }
+                ),
+                text(format_otp_code(&live.code))
+                    .size(26)
+                    .font(FONT_MONO)
+                    .color(if urgent {
+                        p.status_warn()
+                    } else {
+                        p.ink_primary()
+                    }),
+            ]
+            .spacing(3)
+            .width(Length::Fill),
+            right_actions,
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+
+        let mut otp_col = column![otp_top].spacing(10);
         if live.otp_type == OtpType::Totp {
-            otp_card_col = otp_card_col.push(
+            otp_col = otp_col.push(
                 progress_bar(0.0..=1.0, ratio)
-                    .height(Length::Fixed(5.0))
+                    .height(Length::Fixed(3.0))
                     .style(otp_progress_style(mode, urgent)),
-            );
-            otp_card_col = otp_card_col.push(
-                row![
-                    text(format!("Refreshes in {}s", live.remaining_seconds))
-                        .size(11)
-                        .font(FONT_MONO)
-                        .color(if urgent { p.status_warn() } else { p.ink_muted() }),
-                    Space::with_width(Length::Fill),
-                    text(format!("Next: {}", format_otp_code(&live.next_code)))
-                        .size(11)
-                        .font(FONT_MONO)
-                        .color(p.ink_muted()),
-                ]
-                .align_y(Alignment::Center),
             );
         }
 
         content = content.push(
-            container(otp_card_col)
+            container(otp_col)
                 .width(Length::Fill)
-                .padding(16)
+                .padding([14, 16])
                 .style(card_container(mode)),
         );
     }
-
-    // Main Item Data Card
-    content = content.push(item_fields_card(app, item));
 
     // Notes Card
     if !item.notes.trim().is_empty() {
         content = content.push(
             container(
                 column![
-                    section_heading(mode, "NOTES"),
+                    section_heading(mode, "Notes"),
                     text(&item.notes).size(13).color(p.ink_primary()),
                 ]
                 .spacing(8),
             )
             .width(Length::Fill)
-            .padding(16)
+            .padding([14, 16])
             .style(card_container(mode)),
         );
     }
 
     // Tags
     if !item.tags.is_empty() {
-        let mut tag_row = row![section_heading(mode, "TAGS")].spacing(8).align_y(Alignment::Center);
+        let mut tag_row = row![section_heading(mode, "Tags")]
+            .spacing(8)
+            .align_y(Alignment::Center);
         for t in &item.tags {
             tag_row = tag_row.push(
                 container(text(t).size(11).font(FONT_MEDIUM).color(p.ink_secondary()))
                     .padding([3, 9])
                     .style(badge_container(
-                        p.elevated(),
+                        p.surface(),
                         p.ink_secondary(),
                         p.border_subtle(),
                     )),
@@ -265,7 +361,7 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         content = content.push(tag_row);
     }
 
-    // Backup / Recovery Codes Checklist Card
+    // Recovery Codes Card (2-column monospace grid with click-to-toggle Used)
     content = content.push(backup_codes_card(app, item));
 
     // Encrypted Attachments Card
@@ -278,24 +374,23 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     )
     .width(Length::Fill)
     .height(Length::Fill)
-    .padding(24)
+    .padding([22, 26])
     .style(canvas_container(mode))
     .into()
 }
 
-fn item_fields_card<'a>(app: &'a WssVaultApp, item: &'a VaultItemView) -> Element<'a, Message> {
+fn grouped_item_fields_card<'a>(
+    app: &'a WssVaultApp,
+    item: &'a VaultItemView,
+) -> Element<'a, Message> {
     let mode = app.theme_mode;
-    let mut rows = column![section_heading(mode, "CREDENTIALS & DETAILS")]
-        .spacing(12)
-        .width(Length::Fill);
-
-    let mut has_any = false;
+    let p = mode.palette();
+    let mut rows: Vec<Element<'a, Message>> = Vec::new();
 
     match &item.data {
         ItemData::Login(l) => {
             if !l.username.is_empty() {
-                has_any = true;
-                rows = rows.push(copyable_field_row(
+                rows.push(copyable_field_row(
                     mode,
                     "Username",
                     &l.username,
@@ -305,8 +400,7 @@ fn item_fields_card<'a>(app: &'a WssVaultApp, item: &'a VaultItemView) -> Elemen
                 ));
             }
             if !l.email.is_empty() {
-                has_any = true;
-                rows = rows.push(copyable_field_row(
+                rows.push(copyable_field_row(
                     mode,
                     "Email",
                     &l.email,
@@ -316,8 +410,7 @@ fn item_fields_card<'a>(app: &'a WssVaultApp, item: &'a VaultItemView) -> Elemen
                 ));
             }
             if !l.password.is_empty() {
-                has_any = true;
-                rows = rows.push(copyable_field_row(
+                rows.push(copyable_field_row(
                     mode,
                     "Password",
                     &l.password,
@@ -328,16 +421,14 @@ fn item_fields_card<'a>(app: &'a WssVaultApp, item: &'a VaultItemView) -> Elemen
             }
             for (idx, u) in l.urls.iter().enumerate() {
                 if !u.is_empty() {
-                    has_any = true;
                     let label = if idx == 0 { "Website" } else { "URL" };
-                    rows = rows.push(copyable_field_row(mode, label, u, None, true, false));
+                    rows.push(copyable_field_row(mode, label, u, None, true, false));
                 }
             }
         }
         ItemData::Authenticator(a) => {
-            has_any = true;
             if !a.otp.issuer.is_empty() {
-                rows = rows.push(copyable_field_row(
+                rows.push(copyable_field_row(
                     mode,
                     "Issuer",
                     &a.otp.issuer,
@@ -347,7 +438,7 @@ fn item_fields_card<'a>(app: &'a WssVaultApp, item: &'a VaultItemView) -> Elemen
                 ));
             }
             if !a.otp.account_name.is_empty() {
-                rows = rows.push(copyable_field_row(
+                rows.push(copyable_field_row(
                     mode,
                     "Account",
                     &a.otp.account_name,
@@ -356,7 +447,7 @@ fn item_fields_card<'a>(app: &'a WssVaultApp, item: &'a VaultItemView) -> Elemen
                     false,
                 ));
             }
-            rows = rows.push(copyable_field_row(
+            rows.push(copyable_field_row(
                 mode,
                 "Base32 Secret",
                 &a.otp.secret,
@@ -381,16 +472,14 @@ fn item_fields_card<'a>(app: &'a WssVaultApp, item: &'a VaultItemView) -> Elemen
             ];
             for &(label, val, key, mono) in fields {
                 if !val.is_empty() {
-                    has_any = true;
                     let rev = key.map(|k| app.revealed_fields.contains(k)).unwrap_or(true);
-                    rows = rows.push(copyable_field_row(mode, label, val, key, rev, mono));
+                    rows.push(copyable_field_row(mode, label, val, key, rev, mono));
                 }
             }
         }
         ItemData::SecureNote(s) => {
             if !s.document_type.is_empty() {
-                has_any = true;
-                rows = rows.push(copyable_field_row(
+                rows.push(copyable_field_row(
                     mode,
                     "Document Type",
                     &s.document_type,
@@ -401,14 +490,13 @@ fn item_fields_card<'a>(app: &'a WssVaultApp, item: &'a VaultItemView) -> Elemen
             }
             for cf in &s.fields {
                 if !cf.value.is_empty() {
-                    has_any = true;
                     let key = if cf.sensitive {
                         Some(cf.id.as_str())
                     } else {
                         None
                     };
                     let rev = key.map(|k| app.revealed_fields.contains(k)).unwrap_or(true);
-                    rows = rows.push(copyable_field_row(
+                    rows.push(copyable_field_row(
                         mode,
                         &cf.label,
                         &cf.value,
@@ -421,17 +509,28 @@ fn item_fields_card<'a>(app: &'a WssVaultApp, item: &'a VaultItemView) -> Elemen
         }
     }
 
-    if !has_any {
-        rows = rows.push(
-            text("No credential fields saved yet. Click Edit to add fields.")
-                .size(12)
-                .color(mode.palette().ink_muted()),
+    let mut group_col = column![].width(Length::Fill);
+    if rows.is_empty() {
+        group_col = group_col.push(
+            container(
+                text("No credential fields saved yet. Click Edit to add fields.")
+                    .size(12)
+                    .color(p.ink_muted()),
+            )
+            .padding([14, 15]),
         );
+    } else {
+        let total = rows.len();
+        for (idx, field_row) in rows.into_iter().enumerate() {
+            group_col = group_col.push(container(field_row).padding([12, 15]).width(Length::Fill));
+            if idx + 1 < total {
+                group_col = group_col.push(horizontal_rule(1).style(hairline_rule(mode)));
+            }
+        }
     }
 
-    container(rows)
+    container(group_col)
         .width(Length::Fill)
-        .padding(16)
         .style(card_container(mode))
         .into()
 }
@@ -444,9 +543,12 @@ fn backup_codes_card<'a>(app: &'a WssVaultApp, item: &'a VaultItemView) -> Eleme
 
     let mut col = column![
         row![
-            section_heading(mode, "RECOVERY / BACKUP CODES"),
+            text("Recovery Codes")
+                .size(12.5)
+                .font(FONT_MEDIUM)
+                .color(p.ink_primary()),
             Space::with_width(Length::Fill),
-            text(format!("{unused_count}/{total} remaining"))
+            text(format!("{unused_count} / {total} unused · click to toggle"))
                 .size(11)
                 .font(FONT_MONO)
                 .color(p.ink_muted()),
@@ -454,7 +556,7 @@ fn backup_codes_card<'a>(app: &'a WssVaultApp, item: &'a VaultItemView) -> Eleme
                 text(if app.show_backup_import {
                     "Cancel"
                 } else {
-                    "+ Import Codes"
+                    "+ Import"
                 })
                 .size(11)
                 .font(FONT_MEDIUM),
@@ -466,7 +568,7 @@ fn backup_codes_card<'a>(app: &'a WssVaultApp, item: &'a VaultItemView) -> Eleme
         .spacing(8)
         .align_y(Alignment::Center),
     ]
-    .spacing(10)
+    .spacing(11)
     .width(Length::Fill);
 
     if app.show_backup_import {
@@ -505,47 +607,72 @@ fn backup_codes_card<'a>(app: &'a WssVaultApp, item: &'a VaultItemView) -> Eleme
                 .color(p.ink_muted()),
         );
     } else {
-        for bc in &item.backup_codes {
-            let item_id = item.id.clone();
-            let code_id = bc.id.clone();
-            let code_val = bc.code.clone();
-            col = col.push(
-                row![
-                    checkbox("", bc.used)
-                        .size(15)
-                        .style(checkbox_style(mode))
-                        .on_toggle(move |_| {
-                            Message::ToggleBackupCodeUsed(item_id.clone(), code_id.clone())
-                        }),
-                    text(&bc.code)
-                        .size(13)
-                        .font(FONT_MONO)
-                        .color(if bc.used { p.ink_muted() } else { p.ink_primary() })
-                        .width(Length::Fill),
-                    text(if bc.used { "Used" } else { "Available" })
-                        .size(11)
-                        .color(if bc.used { p.ink_muted() } else { p.status_ok() }),
-                    button(text("Copy").size(11))
-                        .padding([3, 8])
+        // Draft v2 2-column monospace grid of click-to-toggle pills
+        let mut grid = column![].spacing(7).width(Length::Fill);
+        for chunk in item.backup_codes.chunks(2) {
+            let mut r = row![].spacing(7).width(Length::Fill);
+            for bc in chunk {
+                let item_id = item.id.clone();
+                let code_id = bc.id.clone();
+                let code_val = bc.code.clone();
+
+                let pill_row = row![
+                    button(
+                        row![
+                            text(&bc.code)
+                                .size(12)
+                                .font(FONT_MONO)
+                                .color(if bc.used {
+                                    p.ink_muted()
+                                } else {
+                                    p.ink_primary()
+                                })
+                                .width(Length::Fill),
+                            text(if bc.used { "Used" } else { "Unused" })
+                                .size(10)
+                                .font(FONT_MEDIUM)
+                                .color(if bc.used {
+                                    p.ink_muted()
+                                } else {
+                                    p.status_ok()
+                                }),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([7, 10])
+                    .style(code_pill_button(mode, bc.used))
+                    .on_press(Message::ToggleBackupCodeUsed(item_id, code_id)),
+                    button(ui_icon(UiIcon::Copy, 12.0, p.ink_secondary()))
+                        .padding([7, 8])
                         .style(secondary_button(mode))
                         .on_press(Message::CopySecret {
-                            label: "Backup Code".to_string(),
+                            label: "Recovery Code".to_string(),
                             value: code_val,
                         }),
-                    button(text("×").size(12))
-                        .padding([3, 6])
+                    button(ui_icon(UiIcon::Close, 11.0, p.ink_muted()))
+                        .padding([7, 6])
                         .style(ghost_button(mode))
                         .on_press(Message::DeleteBackupCode(item.id.clone(), bc.id.clone())),
                 ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            );
+                .spacing(4)
+                .align_y(Alignment::Center)
+                .width(Length::Fill);
+
+                r = r.push(pill_row);
+            }
+            if chunk.len() == 1 {
+                r = r.push(Space::with_width(Length::Fill));
+            }
+            grid = grid.push(r);
         }
+        col = col.push(grid);
     }
 
     container(col)
         .width(Length::Fill)
-        .padding(16)
+        .padding([14, 16])
         .style(card_container(mode))
         .into()
 }
@@ -556,7 +683,10 @@ fn attachments_card<'a>(app: &'a WssVaultApp, item: &'a VaultItemView) -> Elemen
 
     let mut col = column![
         row![
-            section_heading(mode, "ENCRYPTED ATTACHMENTS"),
+            text("Encrypted Attachments")
+                .size(12.5)
+                .font(FONT_MEDIUM)
+                .color(p.ink_primary()),
             Space::with_width(Length::Fill),
             button(text("+ Attach File").size(11).font(FONT_MEDIUM))
                 .padding([4, 9])
@@ -579,6 +709,7 @@ fn attachments_card<'a>(app: &'a WssVaultApp, item: &'a VaultItemView) -> Elemen
         for att in &item.attachments {
             col = col.push(
                 row![
+                    ui_icon(UiIcon::Doc, 15.0, p.ink_secondary()),
                     column![
                         text(&att.filename)
                             .size(13)
@@ -593,7 +724,10 @@ fn attachments_card<'a>(app: &'a WssVaultApp, item: &'a VaultItemView) -> Elemen
                     button(text("Export").size(11).font(FONT_MEDIUM))
                         .padding([4, 9])
                         .style(secondary_button(mode))
-                        .on_press(Message::ExportAttachment(att.id.clone(), att.filename.clone())),
+                        .on_press(Message::ExportAttachment(
+                            att.id.clone(),
+                            att.filename.clone(),
+                        )),
                     button(text("Remove").size(11))
                         .padding([4, 8])
                         .style(danger_button(mode))
@@ -607,7 +741,7 @@ fn attachments_card<'a>(app: &'a WssVaultApp, item: &'a VaultItemView) -> Elemen
 
     container(col)
         .width(Length::Fill)
-        .padding(16)
+        .padding([14, 16])
         .style(card_container(mode))
         .into()
 }
@@ -633,8 +767,9 @@ fn quick_start_view(app: &WssVaultApp) -> Element<'_, Message> {
 
     let card_import = quick_start_card(
         mode,
+        UiIcon::Import,
         "Import existing passwords",
-        "Bring in logins & 2FA from Google, Proton Pass, Bitwarden, 1Password, or KeePass.",
+        "Bring in logins & 2FA from Proton Pass, Google Chrome, Bitwarden, 1Password, or KeePass.",
         button(text("Import").size(12).font(FONT_SEMIBOLD))
             .padding([9, 16])
             .style(primary_button(mode))
@@ -644,6 +779,7 @@ fn quick_start_view(app: &WssVaultApp) -> Element<'_, Message> {
 
     let card_add = quick_start_card(
         mode,
+        UiIcon::Key,
         "Add your first item",
         "Save a login, bank card, or scan a 2FA QR code.",
         row![
@@ -663,8 +799,9 @@ fn quick_start_view(app: &WssVaultApp) -> Element<'_, Message> {
 
     let card_sync = quick_start_card(
         mode,
-        "Set up 3-2-1 backup",
-        "Sync encrypted copies to your own cloud and USB pendrive.",
+        UiIcon::Sync,
+        "Set up Sync",
+        "Connect as many cloud providers and offline USB/folder mirrors as you want.",
         button(text("Set Up Sync").size(12).font(FONT_MEDIUM))
             .padding([9, 14])
             .style(secondary_button(mode))
@@ -706,7 +843,8 @@ fn quick_start_view(app: &WssVaultApp) -> Element<'_, Message> {
 }
 
 fn quick_start_card<'a>(
-    mode: crate::theme::ThemeMode,
+    mode: ThemeMode,
+    icon: UiIcon,
     title: &'a str,
     description: &'a str,
     action: Element<'a, Message>,
@@ -714,6 +852,12 @@ fn quick_start_card<'a>(
     let p = mode.palette();
     container(
         row![
+            container(ui_icon(icon, 16.0, p.ink_primary()))
+                .width(Length::Fixed(36.0))
+                .height(Length::Fixed(36.0))
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .style(elevated_card_container(mode)),
             column![
                 text(title)
                     .size(14)
@@ -721,11 +865,11 @@ fn quick_start_card<'a>(
                     .color(p.ink_primary()),
                 text(description).size(12).color(p.ink_secondary()),
             ]
-            .spacing(4)
+            .spacing(3)
             .width(Length::Fill),
             action,
         ]
-        .spacing(16)
+        .spacing(14)
         .align_y(Alignment::Center)
         .width(Length::Fill),
     )

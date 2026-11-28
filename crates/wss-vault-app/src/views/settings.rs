@@ -1,13 +1,12 @@
 use iced::widget::{
-    Space, button, column, container, horizontal_rule, row, scrollable, text, text_input,
+    button, column, container, row, scrollable, text, text_input,
 };
 use iced::{Alignment, Element, Length};
 
 use crate::app::{Message, WssVaultApp};
 use crate::theme::{
-    FONT_MEDIUM, FONT_MONO, FONT_SEMIBOLD, ThemeMode, chip_button, elevated_card_container,
-    ghost_button, hairline_rule, modal_card_container, primary_button, scrollable_style,
-    secondary_button, text_input_style,
+    FONT_MEDIUM, FONT_MONO, FONT_SEMIBOLD, ThemeMode, canvas_container, card_container,
+    chip_button, primary_button, scrollable_style, secondary_button, text_input_style,
 };
 use crate::views::{
     SECRET_INPUT_LINE_HEIGHT, clipped_input, error_banner, field_label, ok_banner, redraw_guarded,
@@ -20,28 +19,20 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     let f = &app.settings_form;
     let s = &app.snapshot.settings;
 
-    let header = row![
-        column![
-            text("Vault & Security Settings")
-                .size(17)
-                .font(FONT_SEMIBOLD)
-                .color(p.ink_primary()),
-            text("Auto-lock, clipboard hygiene, appearance, and master passphrase")
-                .size(11)
-                .color(p.ink_secondary()),
-        ]
-        .spacing(2)
-        .width(Length::Fill),
-        button(text("×").size(16))
-            .padding([4, 10])
-            .style(ghost_button(mode))
-            .on_press(Message::CloseModal),
+    let header = column![
+        text("Settings")
+            .size(18)
+            .font(FONT_SEMIBOLD)
+            .color(p.ink_primary()),
+        text("Auto-lock, smart clipboard hygiene, appearance, and master passphrase.")
+            .size(12.5)
+            .color(p.ink_secondary()),
     ]
-    .align_y(Alignment::Center);
+    .spacing(4);
 
     let vault_info = container(
         column![
-            section_heading(mode, "ACTIVE VAULT"),
+            section_heading(mode, "Active Vault"),
             field_label(mode, "File Path"),
             text(app.snapshot.file_path.as_deref().unwrap_or("—"))
                 .size(12)
@@ -58,16 +49,16 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
             .font(FONT_MONO)
             .color(p.ink_secondary()),
         ]
-        .spacing(5),
+        .spacing(6),
     )
     .width(Length::Fill)
-    .padding(14)
-    .style(elevated_card_container(mode));
+    .padding(16)
+    .style(card_container(mode));
 
     let appearance = container(
         row![
             column![
-                section_heading(mode, "APPEARANCE"),
+                section_heading(mode, "Appearance"),
                 text(match mode {
                     ThemeMode::Dark => "Matte Carbon Dark (#111113 + Signal Yellow)",
                     ThemeMode::Light => "Porcelain Light (#F7F7F5 + Signal Yellow)",
@@ -92,12 +83,12 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         .align_y(Alignment::Center),
     )
     .width(Length::Fill)
-    .padding(14)
-    .style(elevated_card_container(mode));
+    .padding(16)
+    .style(card_container(mode));
 
     let timers = container(
         column![
-            section_heading(mode, "AUTO-LOCK & CLIPBOARD"),
+            section_heading(mode, "Auto-Lock & Clipboard"),
             field_label(mode, "Idle Auto-Lock Timeout"),
             row![
                 lock_chip(mode, "1 min", 1, s.auto_lock_minutes),
@@ -119,12 +110,12 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         .spacing(8),
     )
     .width(Length::Fill)
-    .padding(14)
-    .style(elevated_card_container(mode));
+    .padding(16)
+    .style(card_container(mode));
 
     let passphrase_card = container(
         column![
-            section_heading(mode, "CHANGE MASTER PASSPHRASE"),
+            section_heading(mode, "Change Master Passphrase"),
             redraw_guarded(
                 clipped_input(
                     mode,
@@ -167,19 +158,24 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
                 true,
                 &f.confirm_passphrase,
             ),
-            button(text("Re-encrypt Vault with New Passphrase").size(12).font(FONT_SEMIBOLD))
-                .padding([8, 14])
-                .style(primary_button(mode))
-                .on_press(Message::SettingsChangePassSubmit),
+            button(
+                text("Re-encrypt Vault with New Passphrase")
+                    .size(12)
+                    .font(FONT_SEMIBOLD),
+            )
+            .padding([8, 14])
+            .style(primary_button(mode))
+            .on_press(Message::SettingsChangePassSubmit),
         ]
-        .spacing(8),
+        .spacing(10),
     )
     .width(Length::Fill)
-    .padding(14)
-    .style(elevated_card_container(mode));
+    .padding(16)
+    .style(card_container(mode));
 
-    let mut body = column![vault_info, appearance, timers, passphrase_card]
-        .spacing(12)
+    let mut body = column![header, vault_info, appearance, timers, passphrase_card]
+        .spacing(16)
+        .max_width(840)
         .width(Length::Fill);
 
     if let Some(ref ok) = f.status_message {
@@ -189,34 +185,16 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         body = body.push(error_banner(mode, err.clone()));
     }
 
-    let footer = row![
-        Space::with_width(Length::Fill),
-        button(text("Close").size(12).font(FONT_MEDIUM))
-            .padding([8, 14])
-            .style(secondary_button(mode))
-            .on_press(Message::CloseModal),
-    ];
+    let centered = container(body).width(Length::Fill).align_x(Alignment::Center);
 
     container(
-        column![
-            header,
-            horizontal_rule(1).style(hairline_rule(mode)),
-            scrollable(body.padding([0, 6]))
-                .height(Length::Fill)
-                .style(scrollable_style(mode)),
-            horizontal_rule(1).style(hairline_rule(mode)),
-            footer,
-        ]
-        .spacing(12)
-        .width(Length::Fill)
-        .height(Length::Fill),
+        scrollable(centered.padding([24, 30]))
+            .height(Length::Fill)
+            .style(scrollable_style(mode)),
     )
-    .max_width(600)
-    .max_height(660)
     .width(Length::Fill)
     .height(Length::Fill)
-    .padding(20)
-    .style(modal_card_container(mode))
+    .style(canvas_container(mode))
     .into()
 }
 

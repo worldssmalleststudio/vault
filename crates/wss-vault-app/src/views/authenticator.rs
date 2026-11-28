@@ -1,6 +1,5 @@
 use iced::widget::{
-    Space, button, column, container, horizontal_rule, progress_bar, row, scrollable, text,
-    text_input,
+    Space, button, column, container, horizontal_rule, row, scrollable, stack, text, text_input,
 };
 use iced::{Alignment, Element, Length};
 
@@ -8,34 +7,34 @@ use wss_vault_core::otp::rfc::OtpType;
 use wss_vault_core::vault::models::{ItemType, LiveOtpEntry};
 
 use crate::app::{Message, WssVaultApp};
+use crate::icons::{UiIcon, totp_countdown_ring_svg, ui_icon};
 use crate::theme::{
     FONT_MEDIUM, FONT_MONO, FONT_SEMIBOLD, ThemeMode, canvas_container, card_container,
-    elevated_card_container, hairline_rule, otp_progress_style, primary_button, scrollable_style,
-    secondary_button, text_input_style,
+    elevated_card_container, hairline_rule, primary_button, scrollable_style, secondary_button,
+    text_input_style,
 };
-use crate::views::{clipped_input, format_otp_code};
+use crate::views::{clipped_input, format_otp_code, monogram_badge};
 
 pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     let mode = app.theme_mode;
     let p = mode.palette();
+    let clear_secs = app.snapshot.settings.clipboard_clear_seconds;
 
     let header = row![
         column![
-            text("2FA Authenticator")
-                .size(20)
+            text("Authenticator")
+                .size(18)
                 .font(FONT_SEMIBOLD)
                 .color(p.ink_primary()),
-            text("Live RFC 6238 TOTP & RFC 4226 HOTP codes · Zero cloud dependency")
-                .size(12)
-                .color(p.ink_secondary()),
+            text(format!(
+                "Click Copy on any card · clears clipboard in {clear_secs}s"
+            ))
+            .size(12.5)
+            .color(p.ink_secondary()),
         ]
-        .spacing(2)
+        .spacing(3)
         .width(Length::Fill),
-        button(text("Screen QR").size(12).font(FONT_SEMIBOLD))
-            .padding([8, 12])
-            .style(primary_button(mode))
-            .on_press(Message::CaptureScreenQr),
-        button(text("Image QR").size(12).font(FONT_MEDIUM))
+        button(text("Import QR").size(12).font(FONT_MEDIUM))
             .padding([8, 12])
             .style(secondary_button(mode))
             .on_press(Message::PickQrImageFile),
@@ -47,6 +46,10 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
             .padding([8, 12])
             .style(secondary_button(mode))
             .on_press(Message::OpenNewItem(ItemType::Authenticator)),
+        button(text("Scan Screen QR").size(12).font(FONT_SEMIBOLD))
+            .padding([8, 14])
+            .style(primary_button(mode))
+            .on_press(Message::CaptureScreenQr),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -54,8 +57,8 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     let search_bar = clipped_input(
         mode,
         text_input("Filter 2FA accounts by issuer or account…", &app.search_query)
-            .size(13)
-            .padding([9, 12])
+            .size(12.5)
+            .padding([8, 11])
             .style(text_input_style(mode))
             .on_input(Message::SearchChanged),
     );
@@ -111,12 +114,13 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     let grid_content: Element<'_, Message> = if entries.is_empty() {
         container(
             column![
+                ui_icon(UiIcon::Clock, 28.0, p.ink_muted()),
                 text("No 2FA accounts yet")
                     .size(16)
                     .font(FONT_SEMIBOLD)
                     .color(p.ink_primary()),
-                text("Use Screen QR (slurp + grim), upload a QR image, paste a Google Auth migration URI, or enter a Base32 secret manually.")
-                    .size(13)
+                text("Scan a QR code on screen, import a QR image, paste an otpauth:// URI, or add a Base32 secret manually.")
+                    .size(12.5)
                     .color(p.ink_secondary())
                     .align_x(Alignment::Center),
             ]
@@ -130,7 +134,6 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         .padding(32)
         .into()
     } else {
-        // Clean 2-column responsive card grid
         let mut grid_rows = column![].spacing(12).width(Length::Fill);
         let mut idx = 0;
         while idx < entries.len() {
@@ -156,13 +159,13 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
             horizontal_rule(1).style(hairline_rule(mode)),
             grid_content,
         ]
-        .spacing(14)
+        .spacing(16)
         .width(Length::Fill)
         .height(Length::Fill),
     )
     .width(Length::Fill)
     .height(Length::Fill)
-    .padding(24)
+    .padding([22, 26])
     .style(canvas_container(mode))
     .into()
 }
@@ -188,84 +191,97 @@ fn otp_card<'a>(mode: ThemeMode, entry: &'a LiveOtpEntry) -> Element<'a, Message
         entry.title.as_str()
     };
 
-    let mut actions = row![
-        button(text("Copy").size(12).font(FONT_SEMIBOLD))
-            .padding([6, 12])
-            .style(primary_button(mode))
-            .on_press(Message::CopySecret {
-                label: format!("2FA ({heading})"),
-                value: live.code.clone(),
-            }),
-    ]
-    .spacing(6);
+    // Draft v2 crisp circular countdown ring with centered monospace seconds
+    let right_indicator: Element<'a, Message> = if live.otp_type == OtpType::Totp {
+        let ring = totp_countdown_ring_svg(mode, ratio, urgent, 30.0);
+        let secs = container(
+            text(format!("{}", live.remaining_seconds))
+                .size(9.5)
+                .font(FONT_MONO)
+                .color(if urgent {
+                    p.status_warn()
+                } else {
+                    p.ink_secondary()
+                }),
+        )
+        .width(Length::Fixed(30.0))
+        .height(Length::Fixed(30.0))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center);
 
+        stack![ring, secs]
+            .width(Length::Fixed(30.0))
+            .height(Length::Fixed(30.0))
+            .into()
+    } else {
+        container(
+            text(format!("#{}", live.counter))
+                .size(10.5)
+                .font(FONT_MONO)
+                .color(p.ink_muted()),
+        )
+        .padding([4, 7])
+        .style(elevated_card_container(mode))
+        .into()
+    };
+
+    let top_row = row![
+        row![
+            monogram_badge(mode, heading, 32.0),
+            column![
+                text(heading)
+                    .size(13.5)
+                    .font(FONT_MEDIUM)
+                    .color(p.ink_primary()),
+                text(sub).size(11).color(p.ink_secondary()),
+            ]
+            .spacing(2),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .width(Length::Fill),
+        right_indicator,
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
+
+    let mut bottom_actions = row![].spacing(6).align_y(Alignment::Center);
     if live.otp_type == OtpType::Hotp {
-        actions = actions.push(
+        bottom_actions = bottom_actions.push(
             button(text("Next").size(11).font(FONT_MEDIUM))
-                .padding([6, 10])
+                .padding([5, 9])
                 .style(secondary_button(mode))
                 .on_press(Message::IncrementHotp(entry.item_id.clone())),
         );
     }
+    bottom_actions = bottom_actions.push(
+        button(text("Copy").size(11.5).font(FONT_MEDIUM))
+            .padding([6, 11])
+            .style(secondary_button(mode))
+            .on_press(Message::CopySecret {
+                label: format!("2FA ({heading})"),
+                value: live.code.clone(),
+            }),
+    );
 
-    let mut col = column![
-        row![
-            column![
-                text(heading)
-                    .size(14)
-                    .font(FONT_SEMIBOLD)
-                    .color(p.ink_primary()),
-                text(sub).size(11).color(p.ink_secondary()),
-            ]
-            .spacing(2)
-            .width(Length::Fill),
-            actions,
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
+    let bottom_row = row![
         text(format_otp_code(&live.code))
-            .size(28)
+            .size(25)
             .font(FONT_MONO)
             .color(if urgent {
                 p.status_warn()
             } else {
                 p.ink_primary()
-            }),
+            })
+            .width(Length::Fill),
+        bottom_actions,
     ]
-    .spacing(10);
+    .spacing(8)
+    .align_y(Alignment::Center);
 
-    if live.otp_type == OtpType::Totp {
-        col = col.push(
-            progress_bar(0.0..=1.0, ratio)
-                .height(Length::Fixed(4.0))
-                .style(otp_progress_style(mode, urgent)),
-        );
-        col = col.push(
-            row![
-                text(format!("{}s remaining", live.remaining_seconds))
-                    .size(11)
-                    .font(FONT_MONO)
-                    .color(if urgent { p.status_warn() } else { p.ink_muted() }),
-                Space::with_width(Length::Fill),
-                text(format!("Next: {}", format_otp_code(&live.next_code)))
-                    .size(11)
-                    .font(FONT_MONO)
-                    .color(p.ink_muted()),
-            ]
-            .align_y(Alignment::Center),
-        );
-    } else {
-        col = col.push(
-            text(format!("HOTP Counter #{}", live.counter))
-                .size(11)
-                .font(FONT_MONO)
-                .color(p.ink_muted()),
-        );
-    }
-
-    container(col)
+    container(column![top_row, bottom_row].spacing(13).width(Length::Fill))
         .width(Length::Fill)
-        .padding(16)
+        .padding([15, 16])
         .style(card_container(mode))
         .into()
 }

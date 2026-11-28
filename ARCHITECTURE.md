@@ -31,9 +31,10 @@ Most desktop password managers ship either a full Chromium/WebView runtime (Elec
     └── wss-vault-app/          # Native Iced GUI binary (`wss-vault`)
         └── src/
             ├── main.rs         # Window setup & embedded font registration
-            ├── app.rs          # Elm architecture (WssVaultApp state, Message, update, subscription)
+            ├── app.rs          # Elm architecture (WssVaultApp state, MainPage, Message, update, subscription)
+            ├── icons.rs        # Embedded static vector SVG UI icon pack + brand-colored tiles (zero runtime files)
             ├── theme.rs        # Direction 1 Matte Carbon Dark / Porcelain Light tokens + embedded assets
-            └── views/          # Pure view functions (lock screen, sidebar, list, detail, editor, authenticator, sync, import, export, settings, command palette)
+            └── views/          # Unified persistent-sidebar views (lock screen, sidebar, list, detail, editor, authenticator, sync, import, export, settings, command palette)
 ```
 
 ### `wss-vault-core`
@@ -60,7 +61,7 @@ Vault path resolution (`crates/wss-vault-core/src/vault/prefs.rs`) keeps user va
    - `<exe_dir>/../Vault/` (supports layouts like `<USB>/Apps/wss-vault` + `<USB>/Vault/`)
    When Portable Mode is active, `save_preferences` and `record_recent_vault` become no-ops so the host OS filesystem (`~/.local/share/wss-vault/prefs.json`) is not touched.
 2. **Safe Local Default (`smart_default_vault_path_in`):** On normal desktop installs (when not running in Portable Mode), Create Vault always defaults to the local, visible path `~/Documents/WSSVault/wss-vault.wssvault`. It never hides user vaults inside `~/.local/share` and never defaults a desktop install's primary vault onto a plugged-in removable USB drive.
-3. **Smart Cloud & USB Folder Detection (`crates/wss-vault-core/src/sync/detect.rs`):** Scans standard cloud directories (iCloud Drive, macOS `CloudStorage/*`, Nextcloud, Syncthing, Dropbox, Google Drive, OneDrive, Proton Drive, pCloud, Insync, ownCloud) and Linux removable mounts (`/run/media/$USER/*`, `/media/$USER/*`) to populate 1-click suggestions in the 3-2-1 Sync and Restore-from-Cloud UI, ranked by existing `.wssvault` files -> Cloud folders -> USB `Vault` volumes -> generic USB drives -> `<Documents>/WSSVault`.
+3. **Smart Cloud & USB Folder Detection (`crates/wss-vault-core/src/sync/detect.rs`):** Scans standard cloud directories (iCloud Drive, macOS `CloudStorage/*`, Nextcloud, Syncthing, Dropbox, Google Drive, OneDrive, Proton Drive, pCloud, Insync, ownCloud) and Linux removable mounts (`/run/media/$USER/*`, `/media/$USER/*`) to populate 1-click suggestions in the Unlimited Sync and Restore-from-Cloud UI, ranked by existing `.wssvault` files -> Cloud folders -> USB `Vault` volumes -> generic USB drives -> `<Documents>/WSSVault`.
 
 ## 4. OTP & Zero-Phone QR Pipeline
 
@@ -73,17 +74,16 @@ Implemented in `crates/wss-vault-core/src/otp/`:
   - **Image file / memory decode:** `image` (PNG/JPEG/WebP) -> luma8 -> `rqrr::PreparedImage` pure-Rust QR grid detection, with optional `zbarimg --raw -q -` stdin fallback if installed.
   - **Linux Wayland screen capture:** Launches `slurp` for region selection, pipes `grim -g <geom> -` PNG bytes straight into memory, and decodes via `decode_qr_bytes` without writing any temporary screenshot file to disk.
 
-## 5. Conflict-Safe 3-2-1 BYOC Sync Engine
+## 5. Conflict-Safe Unlimited Multi-Target BYOC Sync Engine
 
 Implemented in `crates/wss-vault-core/src/sync/`:
 
-### 3-2-1 Multi-Target Model (`config.rs`, `engine.rs`, `detect.rs`)
+### Unlimited Multi-Target Model (`config.rs`, `engine.rs`, `detect.rs`)
 
-`SyncConfig` supports simultaneous **Local Primary + BYOC Cloud + Optional USB Pendrive Mirror** (as well as Cloud-only or USB-only, backward-compatible with legacy `SyncConfig` JSON):
+`SyncConfig` holds an unlimited `destinations: Vec<SyncDestination>`, allowing users to connect as many Cloud providers (`SyncDestinationKind::Cloud`) and as many Offline/USB Mirrors (`SyncDestinationKind::OfflineMirror`) as desired, while transparently migrating legacy single-`provider` + `usb_mirror` `.wssvault` JSON on deserialize:
 
-- **Step A (BYOC Cloud Target):** If `cloud_enabled` and `provider` are configured, runs conflict-safe pull -> merge -> push against S3/R2/B2, WebDAV, or a Cloud Folder.
-- **Step B (Independent USB Pendrive Mirror):** If `usb_mirror` (`UsbMirrorConfig`) is enabled, checks `is_usb_mirror_mounted` first. On Linux `/run/media/<user>/<vol>`, this verifies the mount root exists and has a distinct filesystem device ID (`st_dev`) from its parent directory so an unplugged pendrive skips quietly (`UsbMirrorState::Unplugged`) without ever creating a ghost directory. When mounted, runs the same conflict-safe pull -> merge -> atomic `0o600` push.
-- **Step C (3-Way Convergence):** If the USB Mirror merge pulled in newer items (for example, edits made offline on another machine) and the Cloud target is enabled and healthy, `sync_now` immediately re-pushes the merged envelope to Cloud so Local, Cloud, and USB stay converged.
+- **Pass 1 (Per-Destination Sync):** Iterates every enabled `SyncDestination` independently. Removable USB mirrors (`is_removable_usb = true`) verify `is_usb_mirror_mounted` first — on Linux `/run/media/<user>/<vol>`, confirming the mount root exists with a distinct filesystem device ID (`st_dev`) from its parent so unplugged pendrives record `DestinationSyncState::Unplugged` quietly without creating ghost directories or blocking other destinations. Every reachable destination runs conflict-safe pull -> decrypt -> item-level merge -> atomic `0o600` local save -> fresh-nonce encrypt (`sync_config = None` stripped) -> conditional push.
+- **Pass 2 (Full Multi-Target Convergence):** If a later destination (e.g. destination #2, #3, or #4) merged newer items into the local vault (`local_changed = true`), `SyncEngine::sync_all` immediately re-pushes the converged snapshot to every earlier reachable destination in the same sync run so **all** connected clouds and mounted mirrors finish 100% converged. Individual destinations can also be synced on demand via `SyncEngine::sync_single(destination_id)`.
 
 ### Providers (`provider.rs`, `folder.rs`, `s3.rs`, `webdav.rs`)
 
@@ -123,17 +123,18 @@ Pipeline stages:
 3. **Vault Mapping & Deduplication (`apply_import`):** Supports `VaultMapping::PreserveSourceVaults` (case-insensitive match or auto-create sub-vaults) or `SingleTargetVault`, plus `DuplicatePolicy::Skip`, `Update` (merges newer fields into existing item), or `KeepBoth`.
 4. **Zeroization:** Staged items, raw file buffers, pasted text, and KDBX passphrases are zeroized immediately after apply or cancel.
 
-## 7. Test Coverage Summary (47 Automated Tests)
+## 7. Test Coverage Summary (54 Automated Tests)
 
-Run all 47 tests with `cargo test --workspace`:
+Run all 54 tests with `cargo test --workspace`:
 
 | Crate / File | Count | What Is Verified |
 | --- | --- | --- |
 | `crates/wss-vault-core/src/tests.rs` | 6 | **OTP & QR:** RFC 4226 HOTP vectors, RFC 6238 TOTP vectors (SHA-1/256/512), tolerant Base32 decoding, `otpauth://` roundtrip, Google Auth protobuf multi-account migration, QR PNG encode/decode roundtrip. |
-| `crates/wss-vault-core/src/tests.rs` | 5 | **Crypto & Vault Lifecycle:** Production Argon2id params + AEAD roundtrip, wrong passphrase / ciphertext bit-flip / AAD header tamper rejection, atomic `0o600` writes with zero leftover `.tmp` files, full CRUD + backup codes + attachments + `.wssvault`/KDBX4 export, password/passphrase generator & entropy scorer. |
-| `crates/wss-vault-core/src/tests.rs` | 12 | **3-2-1 BYOC Sync & SigV4:** Disjoint merge, tombstone vs edit ordering & revival, monotonic backup-code merge, concurrent conflict copy preservation, legacy document & legacy `SyncConfig` backward compatibility, AWS SigV4 official vector & payload SHA-256, E2E Folder sync (bidirectional, conflicts, wrong-passphrase guard, `0o600` perms), E2E mock WebDAV server + ETag retry, E2E mock S3 server + SigV4 verification, sync credentials encryption invariant (zero plaintext leak on disk or remote), and E2E 3-2-1 convergence + graceful USB unplug/replug. |
+| `crates/wss-vault-core/src/tests.rs` | 6 | **Crypto & Vault Lifecycle:** Production Argon2id params + AEAD roundtrip, wrong passphrase / ciphertext bit-flip / AAD header tamper rejection, atomic `0o600` writes with zero leftover `.tmp` files, full CRUD + backup codes + attachments + `.wssvault`/KDBX4 export, `move_item_to_vault` + custom vault icon persistence, password/passphrase generator & entropy scorer. |
+| `crates/wss-vault-core/src/tests.rs` | 12 | **Unlimited Multi-Target BYOC Sync & SigV4:** Disjoint merge, tombstone vs edit ordering & revival, monotonic backup-code merge, concurrent conflict copy preservation, legacy document & legacy single-provider + `usb_mirror` migration to `Vec<SyncDestination>`, AWS SigV4 official vector & payload SHA-256, E2E Folder sync (bidirectional, conflicts, wrong-passphrase guard, `0o600` perms), E2E mock WebDAV server + ETag retry, E2E mock S3 server + SigV4 verification, sync credentials encryption invariant (zero plaintext leak on disk or remote), and E2E 4-way convergence (2 Clouds + 2 USB Mirrors) + graceful single-USB unplug/replug & `sync_single`. |
 | `crates/wss-vault-core/src/tests.rs` | 3 | **Detection, Safe Default & Portable Mode:** Cloud/USB folder ranking priority, portable sibling `.wssvault` / `./Vault/` / `../Vault/` detection, safe local default (`~/Documents/WSSVault/wss-vault.wssvault`) never hiding in `~/.local/share` or hijacking a desktop install onto USB. |
 | `crates/wss-vault-core/src/vault/import_tests.rs` | 11 | **19-Format Universal Importer:** Chrome CSV (BOM, multiline notes), Proton Pass JSON/ZIP/CSV, Bitwarden JSON/CSV, 1Password `.1pux`/CSV, KeePass `.kdbx` roundtrip/wrong-passphrase/attachments + KeePassXC CSV, Apple Passwords & Firefox CSV, LastPass/Dashlane/NordPass CSV, Aegis/2FAS/Ente `otpauth://` TXT, Generic CSV fuzzy headers, and dedup policies + vault mapping + malformed TOTP handling + `VaultManager` integration. |
-| `crates/wss-vault-app/src/app.rs` | 7 | **Native Iced Elm Lifecycle & Onboarding:** Full unlock -> create login with TOTP -> backup codes -> search -> `Ctrl+K` palette -> lock clears all secrets and timers; Universal Import modal; 3-2-1 Cloud Sync modal; first-run Create mode with collapsed path picker; returning Unlock mode; Restore from Cloud navigation; empty-vault Quick Start dismissal on first item. |
-| `crates/wss-vault-app/src/theme.rs` | 3 | **UI Tokens & Embedded Assets:** Direction 1 palette invariants, Signal Yellow CTA contrast (>12:1 AAA), embedded Inter/Mono TTF and M2 SVG integrity. |
-| **Total** | **47** | All 47 tests (`37` core + `10` app) pass with zero compiler warnings. |
+| `crates/wss-vault-app/src/app.rs` | 12 | **Native Iced Elm Lifecycle, Onboarding & `tiny-skia` Pixel Verification:** Full unlock -> create login with TOTP -> backup codes -> search -> `Ctrl+K` palette -> lock clears all secrets and timers; Universal Import brand-tile page lifecycle; Unlimited Sync multi-destination page lifecycle; first-run Create / returning Unlock / Restore from Cloud / empty-vault Quick Start flows; non-collapsed card/CTA/SVG layout verification; persistent Sidebar SVG icon & brand-tile visibility across Workspace, Authenticator, Sync, and Universal Import; incremental-damage password Show/Hide descender redraw verification (1.0x/1.5x/2.0x HiDPI); zero horizontal `text_input` overflow onto adjacent buttons. |
+| `crates/wss-vault-app/src/icons.rs` | 1 | **Embedded Vector SVG Pack:** Verifies all 54+ UI & third-party brand SVGs are valid UTF-8 `<svg>` documents with `viewBox` and zero `currentColor` traps. |
+| `crates/wss-vault-app/src/theme.rs` | 3 | **UI Tokens & Embedded Assets:** Direction 1 palette invariants (zero `#000000`, zero purple), Signal Yellow CTA contrast (>12:1 AAA), embedded Inter/Mono TTF and M2 SVG integrity. |
+| **Total** | **54** | All 54 tests (`38` core + `16` app) pass with zero compiler warnings. |

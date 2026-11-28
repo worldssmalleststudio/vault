@@ -14,7 +14,7 @@ use crate::crypto::atomic_io::write_atomic_secure;
 use crate::crypto::kdf::{KdfParams, KEY_LEN, SALT_LEN};
 use crate::error::VaultError;
 use crate::otp::rfc::{generate_live_otp, OtpConfig};
-use crate::sync::config::SyncConfig;
+use crate::sync::config::{SyncConfig, SyncDestination};
 use crate::vault::import::{
     apply_import, preview_import_against_doc, ImportOptions, ImportPreview, ImportReport,
 };
@@ -318,11 +318,7 @@ impl VaultManager {
         session.document.vaults.push(SubVault {
             id: Uuid::new_v4().to_string(),
             name: trimmed.to_string(),
-            icon: if icon.trim().is_empty() {
-                "folder".to_string()
-            } else {
-                icon.trim().to_string()
-            },
+            icon: crate::vault::models::canonical_vault_icon(&icon).to_string(),
             color_tag: if color_tag.trim().is_empty() {
                 "#E8CE00".to_string()
             } else {
@@ -502,6 +498,32 @@ impl VaultManager {
         item.favorite = !item.favorite;
         item.updated_at = Utc::now().to_rfc3339();
         session.save()?;
+        Ok(session.snapshot())
+    }
+
+    pub fn move_item_to_vault(
+        &self,
+        item_id: &str,
+        target_vault_id: &str,
+    ) -> Result<VaultSnapshot, VaultError> {
+        let mut guard = self.lock_session()?;
+        let session = guard.as_mut().ok_or(VaultError::Locked)?;
+        if !session.document.vaults.iter().any(|v| v.id == target_vault_id) {
+            return Err(VaultError::NotFound(format!(
+                "Target vault {target_vault_id}"
+            )));
+        }
+        let item = session
+            .document
+            .items
+            .iter_mut()
+            .find(|i| i.id == item_id)
+            .ok_or_else(|| VaultError::NotFound(format!("Item {item_id}")))?;
+        if item.vault_id != target_vault_id {
+            item.vault_id = target_vault_id.to_string();
+            item.updated_at = Utc::now().to_rfc3339();
+            session.save()?;
+        }
         Ok(session.snapshot())
     }
 
@@ -1062,18 +1084,83 @@ impl VaultManager {
         let mut guard = self.lock_session()?;
         let session = guard.as_mut().ok_or(VaultError::Locked)?;
 
-        let existing_provider = session
-            .document
-            .sync_config
-            .as_ref()
-            .and_then(|c| c.provider.as_ref());
-        if let Some(ref mut next_provider) = config.provider {
-            next_provider.merge_preserved_secret(existing_provider);
-        }
+        config.merge_preserved_secrets(session.document.sync_config.as_ref());
         config.normalize();
         config.validate()?;
 
         session.document.sync_config = Some(config);
+        session.save()?;
+        Ok(session.snapshot())
+    }
+
+    pub fn upsert_sync_destination(
+        &self,
+        mut dest: SyncDestination,
+    ) -> Result<(String, VaultSnapshot), VaultError> {
+        let mut guard = self.lock_session()?;
+        let session = guard.as_mut().ok_or(VaultError::Locked)?;
+
+        let mut cfg = session
+            .document
+            .sync_config
+            .clone()
+            .unwrap_or_default();
+
+        if let Some(old) = cfg.find_destination(&dest.id) {
+            dest.provider.merge_preserved_secret(Some(&old.provider));
+        }
+        dest.normalize();
+        if dest.enabled {
+            dest.validate()?;
+        }
+
+        let dest_id = dest.id.clone();
+        if let Some(slot) = cfg.destinations.iter_mut().find(|d| d.id == dest_id) {
+            *slot = dest;
+        } else {
+            cfg.destinations.push(dest);
+        }
+
+        session.document.sync_config = Some(cfg);
+        session.save()?;
+        Ok((dest_id, session.snapshot()))
+    }
+
+    pub fn remove_sync_destination(&self, dest_id: &str) -> Result<VaultSnapshot, VaultError> {
+        let mut guard = self.lock_session()?;
+        let session = guard.as_mut().ok_or(VaultError::Locked)?;
+
+        if let Some(ref mut cfg) = session.document.sync_config {
+            let before = cfg.destinations.len();
+            for d in &mut cfg.destinations {
+                if d.id == dest_id {
+                    d.zeroize();
+                }
+            }
+            cfg.destinations.retain(|d| d.id != dest_id);
+            if cfg.destinations.len() != before {
+                session.save()?;
+            }
+        }
+        Ok(session.snapshot())
+    }
+
+    pub fn update_sync_cadence(
+        &self,
+        auto_sync_on_save: bool,
+        auto_sync_interval_secs: u64,
+    ) -> Result<VaultSnapshot, VaultError> {
+        let mut guard = self.lock_session()?;
+        let session = guard.as_mut().ok_or(VaultError::Locked)?;
+
+        let mut cfg = session
+            .document
+            .sync_config
+            .clone()
+            .unwrap_or_default();
+        cfg.auto_sync_on_save = auto_sync_on_save;
+        cfg.auto_sync_interval_secs = auto_sync_interval_secs;
+        session.document.sync_config = Some(cfg);
         session.save()?;
         Ok(session.snapshot())
     }

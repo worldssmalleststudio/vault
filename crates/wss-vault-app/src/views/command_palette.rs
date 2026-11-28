@@ -4,6 +4,7 @@ use iced::{Alignment, Element, Length};
 use wss_vault_core::vault::models::ItemType;
 
 use crate::app::{Message, PaletteAction, SidebarFilter, WssVaultApp};
+use crate::icons::{UiIcon, ui_icon};
 use crate::theme::{
     FONT_MEDIUM, FONT_SEMIBOLD, hairline_rule, modal_card_container, nav_item_button,
     scrollable_style, text_input_style,
@@ -21,9 +22,9 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         ("New Bank / Card", "Store card, CVV, PIN, netbanking", PaletteAction::NewItem(ItemType::BankCard)),
         ("New Secure Note", "Store IDs, keys, recovery notes", PaletteAction::NewItem(ItemType::SecureNote)),
         ("Open Authenticator Grid", "Live 2FA codes & QR scanner", PaletteAction::GoToFilter(SidebarFilter::Authenticator)),
-        ("Import Passwords / 2FA (Google, Proton, Bitwarden, 1Password, KeePass...)", "Universal offline importer (CSV, JSON, ZIP, .1pux, .kdbx, Aegis, 2FAS, Ente)", PaletteAction::OpenUniversalImport),
-        ("BYOC Cloud Sync", "Folder / USB, S3 / R2 / B2, WebDAV", PaletteAction::OpenCloudSync),
-        ("Sync Now", "Run encrypted bidirectional sync", PaletteAction::SyncNow),
+        ("Import Passwords / 2FA (Proton Pass, Google Chrome, Bitwarden, 1Password, KeePass...)", "Universal offline importer (CSV, JSON, ZIP, .1pux, .kdbx, Aegis, 2FAS, Ente)", PaletteAction::OpenUniversalImport),
+        ("Sync Destinations", "Connect unlimited cloud providers & offline USB/folder mirrors", PaletteAction::OpenCloudSync),
+        ("Sync All Now", "Run encrypted convergence across all configured destinations", PaletteAction::SyncNow),
         ("Export & Backup", "Portable .wssvault & KeePass .kdbx", PaletteAction::OpenExportBackup),
         ("Settings", "Auto-lock, clipboard, passphrase", PaletteAction::OpenSettings),
         ("Toggle Light / Dark Theme", "Porcelain Light ↔ Matte Carbon", PaletteAction::ToggleTheme),
@@ -99,6 +100,7 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     container(
         column![
             row![
+                ui_icon(UiIcon::Search, 14.0, p.ink_secondary()),
                 text("Command Palette")
                     .size(14)
                     .font(FONT_SEMIBOLD)
@@ -106,6 +108,7 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
                     .width(Length::Fill),
                 text("Esc to close").size(11).color(p.ink_muted()),
             ]
+            .spacing(8)
             .align_y(Alignment::Center),
             clipped_input(
                 mode,

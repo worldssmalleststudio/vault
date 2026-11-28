@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -12,7 +13,8 @@ use crate::crypto::aead::{
 };
 use crate::error::VaultError;
 use crate::sync::config::{
-    SyncConfig, SyncProviderConfig, SyncProviderPublicConfig, UsbMirrorConfig,
+    SyncBrand, SyncConfig, SyncDestination, SyncDestinationKind, SyncProviderConfig,
+    SyncProviderPublicConfig, DEFAULT_AUTO_SYNC_INTERVAL_SECS,
 };
 use crate::sync::detect::is_usb_mirror_mounted;
 use crate::sync::folder::FolderSyncProvider;
@@ -28,45 +30,41 @@ const MAX_SYNC_ATTEMPTS: usize = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "state", rename_all = "snake_case")]
-pub enum CloudSyncState {
+pub enum DestinationSyncState {
     Disabled,
-    Synced { at: Option<String> },
     Syncing,
+    Synced { at: Option<String> },
+    Unplugged,
     Offline { message: String },
     Error { message: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum UsbMirrorState {
-    Disabled,
-    Synced { at: Option<String>, label: String },
-    Unplugged { label: String },
-    Error { message: String },
+pub struct DestinationStatus {
+    pub id: String,
+    pub name: String,
+    pub kind: SyncDestinationKind,
+    pub brand: SyncBrand,
+    pub enabled: bool,
+    pub is_removable_usb: bool,
+    pub target_summary: String,
+    pub provider_badge: String,
+    pub config: SyncProviderPublicConfig,
+    pub state: DestinationSyncState,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncStatus {
-    /// Always true while a vault is unlocked & persisted locally.
     pub local_ok: bool,
-    /// True if at least one sync target (BYOC Cloud or USB Pendrive Mirror) is enabled.
     pub enabled: bool,
-    pub cloud_enabled: bool,
-    pub cloud_state: CloudSyncState,
-    pub usb_state: UsbMirrorState,
-    pub usb_mirror: Option<UsbMirrorConfig>,
-    pub provider_type: Option<String>,
-    pub provider_label: Option<String>,
-    pub target_summary: Option<String>,
-    pub config: Option<SyncProviderPublicConfig>,
+    pub syncing: bool,
     pub auto_sync_on_save: bool,
     pub auto_sync_interval_secs: u64,
     pub last_synced_at: Option<String>,
-    pub last_usb_synced_at: Option<String>,
     pub last_error: Option<String>,
     pub offline: bool,
-    pub syncing: bool,
     pub last_summary: Option<MergeSummary>,
+    pub destinations: Vec<DestinationStatus>,
 }
 
 impl SyncStatus {
@@ -74,23 +72,71 @@ impl SyncStatus {
         Self {
             local_ok: false,
             enabled: false,
-            cloud_enabled: false,
-            cloud_state: CloudSyncState::Disabled,
-            usb_state: UsbMirrorState::Disabled,
-            usb_mirror: None,
-            provider_type: None,
-            provider_label: None,
-            target_summary: None,
-            config: None,
+            syncing: false,
             auto_sync_on_save: true,
-            auto_sync_interval_secs: 300,
+            auto_sync_interval_secs: DEFAULT_AUTO_SYNC_INTERVAL_SECS,
             last_synced_at: None,
-            last_usb_synced_at: None,
             last_error: None,
             offline: false,
-            syncing: false,
             last_summary: None,
+            destinations: Vec::new(),
         }
+    }
+
+    pub fn cloud_count(&self) -> usize {
+        self.destinations
+            .iter()
+            .filter(|d| d.kind == SyncDestinationKind::Cloud && d.enabled)
+            .count()
+    }
+
+    pub fn synced_cloud_count(&self) -> usize {
+        self.destinations
+            .iter()
+            .filter(|d| {
+                d.kind == SyncDestinationKind::Cloud
+                    && matches!(d.state, DestinationSyncState::Synced { .. })
+            })
+            .count()
+    }
+
+    pub fn mirror_count(&self) -> usize {
+        self.destinations
+            .iter()
+            .filter(|d| d.kind == SyncDestinationKind::OfflineMirror && d.enabled)
+            .count()
+    }
+
+    pub fn synced_mirror_count(&self) -> usize {
+        self.destinations
+            .iter()
+            .filter(|d| {
+                d.kind == SyncDestinationKind::OfflineMirror
+                    && matches!(d.state, DestinationSyncState::Synced { .. })
+            })
+            .count()
+    }
+
+    pub fn unplugged_mirror_count(&self) -> usize {
+        self.destinations
+            .iter()
+            .filter(|d| {
+                d.kind == SyncDestinationKind::OfflineMirror
+                    && matches!(d.state, DestinationSyncState::Unplugged)
+            })
+            .count()
+    }
+
+    pub fn has_error(&self) -> bool {
+        self.destinations
+            .iter()
+            .any(|d| matches!(d.state, DestinationSyncState::Error { .. }))
+    }
+
+    pub fn has_offline(&self) -> bool {
+        self.destinations
+            .iter()
+            .any(|d| matches!(d.state, DestinationSyncState::Offline { .. }))
     }
 }
 
@@ -108,15 +154,19 @@ pub struct VaultSyncedPayload {
     pub status: SyncStatus,
 }
 
+#[derive(Debug, Clone, Default)]
+struct DestinationRuntimeState {
+    syncing: bool,
+    last_synced_at: Option<String>,
+    unplugged: bool,
+    offline: bool,
+    error: Option<String>,
+}
+
 #[derive(Default)]
 struct SyncRuntimeState {
     syncing: bool,
-    cloud_error: Option<String>,
-    cloud_offline: bool,
-    last_cloud_synced_at: Option<String>,
-    usb_error: Option<String>,
-    usb_unplugged: bool,
-    last_usb_synced_at: Option<String>,
+    per_dest: HashMap<String, DestinationRuntimeState>,
     last_summary: Option<MergeSummary>,
     last_attempt_instant: Option<Instant>,
 }
@@ -166,128 +216,122 @@ impl SyncEngine {
 
     pub fn clear_error(&self) {
         if let Ok(mut rt) = self.runtime.lock() {
-            rt.cloud_error = None;
-            rt.cloud_offline = false;
-            rt.usb_error = None;
-            rt.usb_unplugged = false;
+            for state in rt.per_dest.values_mut() {
+                state.error = None;
+                state.offline = false;
+                state.unplugged = false;
+            }
         }
     }
 
     pub fn get_status(&self, vault: &VaultManager) -> SyncStatus {
-        let Some((sync_cfg_opt, last_synced_at)) = vault.get_sync_metadata() else {
+        let Some((sync_cfg_opt, doc_last_synced_at)) = vault.get_sync_metadata() else {
             return SyncStatus::disabled();
         };
 
-        let (
-            syncing,
-            cloud_error,
-            cloud_offline,
-            last_cloud_synced_at,
-            usb_error,
-            usb_unplugged,
-            last_usb_synced_at,
-            last_summary,
-        ) = self
+        let (global_syncing, per_dest, last_summary) = self
             .runtime
             .lock()
-            .map(|g| {
-                (
-                    g.syncing,
-                    g.cloud_error.clone(),
-                    g.cloud_offline,
-                    g.last_cloud_synced_at.clone(),
-                    g.usb_error.clone(),
-                    g.usb_unplugged,
-                    g.last_usb_synced_at.clone(),
-                    g.last_summary.clone(),
-                )
-            })
-            .unwrap_or((false, None, false, None, None, false, None, None));
+            .map(|g| (g.syncing, g.per_dest.clone(), g.last_summary.clone()))
+            .unwrap_or_else(|_| (false, HashMap::new(), None));
 
         let Some(cfg) = sync_cfg_opt else {
             return SyncStatus {
                 local_ok: true,
-                last_synced_at,
+                last_synced_at: doc_last_synced_at,
                 ..SyncStatus::disabled()
             };
         };
 
-        let active_cloud = cfg.active_cloud_provider();
-        let active_usb = cfg.active_usb_mirror();
-        let cloud_enabled = active_cloud.is_some();
-        let any_enabled = cfg.has_any_active_target();
+        let mut dest_statuses = Vec::with_capacity(cfg.destinations.len());
+        let mut latest_synced_at: Option<String> = doc_last_synced_at.clone();
+        let mut first_error: Option<String> = None;
+        let mut any_offline = false;
 
-        let cloud_synced_ts = last_cloud_synced_at.or_else(|| {
-            if cloud_enabled {
-                last_synced_at.clone()
-            } else {
-                None
-            }
-        });
+        for dest in &cfg.destinations {
+            let rt_entry = per_dest.get(&dest.id);
+            let dest_syncing = rt_entry.map(|r| r.syncing).unwrap_or(false);
+            let dest_last_synced = rt_entry.and_then(|r| r.last_synced_at.clone());
+            let dest_err = rt_entry.and_then(|r| r.error.clone());
+            let dest_offline = rt_entry.map(|r| r.offline).unwrap_or(false);
+            let dest_unplugged = rt_entry.map(|r| r.unplugged).unwrap_or(false);
 
-        let cloud_state = if !cloud_enabled {
-            CloudSyncState::Disabled
-        } else if syncing {
-            CloudSyncState::Syncing
-        } else if cloud_offline {
-            CloudSyncState::Offline {
-                message: cloud_error
+            let state = if !dest.enabled {
+                DestinationSyncState::Disabled
+            } else if dest_syncing || global_syncing {
+                DestinationSyncState::Syncing
+            } else if dest_offline {
+                any_offline = true;
+                let msg = dest_err
                     .clone()
-                    .unwrap_or_else(|| "Offline · saved locally".to_string()),
-            }
-        } else if let Some(ref msg) = cloud_error {
-            CloudSyncState::Error {
-                message: msg.clone(),
-            }
-        } else {
-            CloudSyncState::Synced {
-                at: cloud_synced_ts.clone(),
-            }
-        };
-
-        let usb_state = match active_usb {
-            None => UsbMirrorState::Disabled,
-            Some(usb) => {
-                let label = usb.display_label();
-                if let Some(ref msg) = usb_error {
-                    UsbMirrorState::Error {
-                        message: msg.clone(),
-                    }
-                } else if usb_unplugged || !is_usb_mirror_mounted(Path::new(&usb.folder_path)) {
-                    UsbMirrorState::Unplugged { label }
+                    .unwrap_or_else(|| "Offline · saved locally".to_string());
+                if first_error.is_none() {
+                    first_error = Some(msg.clone());
+                }
+                DestinationSyncState::Offline { message: msg }
+            } else if let Some(ref msg) = dest_err {
+                if first_error.is_none() {
+                    first_error = Some(msg.clone());
+                }
+                DestinationSyncState::Error {
+                    message: msg.clone(),
+                }
+            } else if dest.is_removable_usb {
+                let mounted = dest
+                    .provider
+                    .folder_path()
+                    .map(|p| is_usb_mirror_mounted(Path::new(p)))
+                    .unwrap_or(false);
+                if dest_unplugged || !mounted {
+                    DestinationSyncState::Unplugged
                 } else {
-                    UsbMirrorState::Synced {
-                        at: last_usb_synced_at.clone(),
-                        label,
+                    DestinationSyncState::Synced {
+                        at: dest_last_synced.clone(),
                     }
                 }
+            } else {
+                DestinationSyncState::Synced {
+                    at: dest_last_synced.clone().or_else(|| doc_last_synced_at.clone()),
+                }
+            };
+
+            if let Some(ref ts) = dest_last_synced {
+                let replace = match &latest_synced_at {
+                    None => true,
+                    Some(cur) => ts > cur,
+                };
+                if replace {
+                    latest_synced_at = Some(ts.clone());
+                }
             }
-        };
 
-        let combined_error = cloud_error.or(usb_error);
+            dest_statuses.push(DestinationStatus {
+                id: dest.id.clone(),
+                name: dest.name.clone(),
+                kind: dest.kind,
+                brand: dest.brand,
+                enabled: dest.enabled,
+                is_removable_usb: dest.is_removable_usb,
+                target_summary: dest.target_summary(),
+                provider_badge: dest.provider_badge().to_string(),
+                config: SyncProviderPublicConfig::from(&dest.provider),
+                state,
+            });
+        }
 
-        // Always expose non-secret config for form prefill even if cloud_enabled is false.
-        let stored_provider = cfg.provider.as_ref();
+        let any_enabled = cfg.has_any_active_target();
 
         SyncStatus {
             local_ok: true,
             enabled: any_enabled,
-            cloud_enabled,
-            cloud_state,
-            usb_state,
-            usb_mirror: cfg.usb_mirror.clone(),
-            provider_type: active_cloud.map(|p| p.provider_type().to_string()),
-            provider_label: active_cloud.map(|p| p.provider_label().to_string()),
-            target_summary: active_cloud.map(|p| p.target_summary()),
-            config: stored_provider.map(SyncProviderPublicConfig::from),
+            syncing: global_syncing,
             auto_sync_on_save: cfg.auto_sync_on_save,
             auto_sync_interval_secs: cfg.auto_sync_interval_secs,
-            last_synced_at: cloud_synced_ts.or(last_synced_at),
-            last_usb_synced_at,
-            last_error: combined_error,
-            offline: cloud_offline,
-            syncing,
+            last_synced_at: latest_synced_at,
+            last_error: first_error,
+            offline: any_offline,
             last_summary,
+            destinations: dest_statuses,
         }
     }
 
@@ -310,14 +354,48 @@ impl SyncEngine {
         }
     }
 
+    pub async fn test_destination(
+        &self,
+        vault: &VaultManager,
+        dest: &SyncDestination,
+    ) -> Result<ConnectionTestResult, VaultError> {
+        let mut cloned = dest.clone();
+        if let Some((Some(existing), _)) = vault.get_sync_metadata() {
+            if let Some(old) = existing.find_destination(&cloned.id) {
+                cloned.provider.merge_preserved_secret(Some(&old.provider));
+            }
+        }
+        cloned.normalize();
+        cloned.validate()?;
+
+        if cloned.is_removable_usb {
+            if let Some(path) = cloned.provider.folder_path() {
+                let pb = std::path::PathBuf::from(path);
+                let mounted = tokio::task::spawn_blocking(move || is_usb_mirror_mounted(&pb))
+                    .await
+                    .unwrap_or(false);
+                if !mounted {
+                    return Err(VaultError::Sync(
+                        "USB drive is not currently mounted. Plug it in to test, or save it now and WSS Vault will auto-sync when plugged in."
+                            .to_string(),
+                    ));
+                }
+            }
+        }
+
+        let provider = Self::build_provider(&cloned.provider)?;
+        provider.test_connection().await
+    }
+
     pub async fn test_connection(
         &self,
         vault: &VaultManager,
         mut provider_cfg: SyncProviderConfig,
     ) -> Result<ConnectionTestResult, VaultError> {
-        // If vault is unlocked and secret was omitted in UI edit form, reuse stored secret.
         if let Some((Some(existing), _)) = vault.get_sync_metadata() {
-            provider_cfg.merge_preserved_secret(existing.provider.as_ref());
+            if let Some(first) = existing.destinations.first() {
+                provider_cfg.merge_preserved_secret(Some(&first.provider));
+            }
         }
         provider_cfg.normalize();
         provider_cfg.validate()?;
@@ -326,14 +404,16 @@ impl SyncEngine {
         provider.test_connection().await
     }
 
-    /// Executes 3-2-1 Multi-Target Sync:
-    /// - Step A: Primary BYOC Cloud target (if configured & enabled)
-    /// - Step B: Independent USB Pendrive Mirror target (if configured & enabled):
-    ///   - If mounted: conflict-safe pull -> merge -> atomic `0o600` push
-    ///   - If unplugged: skip quietly (`UsbMirrorState::Unplugged`), NEVER create ghost dirs, NEVER error
-    /// - Step C: If USB merge brought in newer items and Cloud is enabled & healthy, re-push to Cloud
-    ///   so all 3 copies (`Local`, `Cloud`, `USB`) stay 100% converged.
-    pub async fn sync_now(
+    /// Executes Unlimited Multi-Target Sync across every enabled Cloud & Offline/USB Mirror:
+    /// - Pass 1: Iterates every enabled destination in order. Unplugged removable USB mirrors
+    ///   record `DestinationSyncState::Unplugged` quietly without creating ghost directories or
+    ///   blocking other destinations. Reachable destinations run conflict-safe pull -> decrypt ->
+    ///   item-level merge -> atomic `0o600` local save -> fresh-nonce encrypt (`sync_config = None`
+    ///   stripped!) -> conditional push.
+    /// - Pass 2 (Full Convergence): If a later destination merged newer items into the local vault,
+    ///   immediately re-pushes the converged snapshot to every earlier reachable destination in the
+    ///   same run so ALL connected clouds & mounted mirrors finish 100% converged.
+    pub async fn sync_all(
         &self,
         vault: &VaultManager,
         background: bool,
@@ -341,170 +421,140 @@ impl SyncEngine {
         let _guard = self.op_lock.lock().await;
 
         let initial_clone = vault.snapshot_for_sync()?;
-        let cloud_cfg = initial_clone.sync_config.active_cloud_provider().cloned();
-        let usb_cfg = initial_clone.sync_config.active_usb_mirror().cloned();
+        let active_dests: Vec<SyncDestination> = initial_clone
+            .sync_config
+            .active_destinations()
+            .cloned()
+            .collect();
 
-        if cloud_cfg.is_none() && usb_cfg.is_none() {
+        if active_dests.is_empty() {
             return Err(VaultError::Validation(
-                "No sync targets are enabled for this vault.".to_string(),
+                "No sync destinations are enabled for this vault.".to_string(),
             ));
         }
 
         if let Ok(mut rt) = self.runtime.lock() {
             rt.syncing = true;
             rt.last_attempt_instant = Some(Instant::now());
+            for d in &active_dests {
+                rt.per_dest.entry(d.id.clone()).or_default().syncing = true;
+            }
         }
 
         let mut total_summary = MergeSummary::default();
         let mut latest_snapshot: Option<VaultSnapshot> = None;
+        let mut first_err: Option<VaultError> = None;
+        let mut succeeded_indices: Vec<usize> = Vec::new();
+        let mut last_local_change_idx: Option<usize> = None;
 
-        let mut cloud_err: Option<VaultError> = None;
-        let mut cloud_synced_at: Option<String> = None;
-
-        let mut usb_err: Option<VaultError> = None;
-        let mut usb_synced_at: Option<String> = None;
-        let mut usb_unplugged = false;
-
-        // Step A — Primary BYOC Cloud Target
-        if let Some(ref c_cfg) = cloud_cfg {
-            match self.sync_single_provider(vault, c_cfg, background).await {
-                Ok(outcome) => {
+        // Pass 1: Sync every enabled destination independently
+        for (idx, dest) in active_dests.iter().enumerate() {
+            match self.execute_destination_sync(vault, dest, background).await {
+                DestExecResult::Unplugged => {
+                    if let Ok(mut rt) = self.runtime.lock() {
+                        let entry = rt.per_dest.entry(dest.id.clone()).or_default();
+                        entry.syncing = false;
+                        entry.unplugged = true;
+                        entry.offline = false;
+                        entry.error = None;
+                    }
+                }
+                DestExecResult::Synced(outcome) => {
                     total_summary.accumulate(&outcome.summary);
                     latest_snapshot = Some(outcome.snapshot);
-                    cloud_synced_at = Some(outcome.synced_at);
-                }
-                Err(err) => {
-                    cloud_err = Some(err);
-                }
-            }
-        }
-
-        // Step B — Independent USB Pendrive Mirror Target
-        if let Some(ref u_cfg) = usb_cfg {
-            let folder_path = std::path::PathBuf::from(&u_cfg.folder_path);
-            let mounted = tokio::task::spawn_blocking(move || is_usb_mirror_mounted(&folder_path))
-                .await
-                .unwrap_or(false);
-
-            if !mounted {
-                // Gracefully skip unplugged USB drive without creating any directory or erroring.
-                usb_unplugged = true;
-            } else {
-                let ensure_path = std::path::PathBuf::from(&u_cfg.folder_path);
-                let dir_ready = tokio::task::spawn_blocking(move || {
-                    if !ensure_path.exists() {
-                        std::fs::create_dir_all(&ensure_path).map_err(|e| {
-                            VaultError::Sync(format!(
-                                "Failed to prepare USB mirror folder {}: {e}",
-                                ensure_path.display()
-                            ))
-                        })?;
+                    if outcome.local_changed {
+                        last_local_change_idx = Some(idx);
                     }
-                    Ok::<(), VaultError>(())
-                })
-                .await
-                .map_err(|e| VaultError::Sync(format!("USB mirror task failed: {e}")))
-                .and_then(|r| r);
-
-                match dir_ready {
-                    Err(err) => {
-                        usb_err = Some(err);
-                    }
-                    Ok(()) => {
-                        let usb_provider_cfg = SyncProviderConfig::Folder(u_cfg.to_folder_config());
-                        match self
-                            .sync_single_provider(vault, &usb_provider_cfg, background)
-                            .await
-                        {
-                            Ok(usb_outcome) => {
-                                total_summary.accumulate(&usb_outcome.summary);
-                                latest_snapshot = Some(usb_outcome.snapshot);
-                                usb_synced_at = Some(usb_outcome.synced_at);
-
-                                // Step C — Converge back to Cloud if USB brought newer items
-                                if usb_outcome.local_changed && cloud_err.is_none() {
-                                    if let Some(ref c_cfg) = cloud_cfg {
-                                        match self
-                                            .sync_single_provider(vault, c_cfg, background)
-                                            .await
-                                        {
-                                            Ok(repush) => {
-                                                total_summary.accumulate(&repush.summary);
-                                                latest_snapshot = Some(repush.snapshot);
-                                                cloud_synced_at = Some(repush.synced_at);
-                                            }
-                                            Err(err) => {
-                                                cloud_err = Some(err);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            Err(err) => {
-                                usb_err = Some(err);
-                            }
-                        }
+                    succeeded_indices.push(idx);
+                    if let Ok(mut rt) = self.runtime.lock() {
+                        let entry = rt.per_dest.entry(dest.id.clone()).or_default();
+                        entry.syncing = false;
+                        entry.unplugged = false;
+                        entry.offline = false;
+                        entry.error = None;
+                        entry.last_synced_at = Some(outcome.synced_at);
                     }
                 }
-            }
-        }
-
-        // Update runtime state for both targets independently
-        if let Ok(mut rt) = self.runtime.lock() {
-            rt.syncing = false;
-            rt.last_attempt_instant = Some(Instant::now());
-
-            if cloud_cfg.is_some() {
-                match &cloud_err {
-                    None => {
-                        rt.cloud_error = None;
-                        rt.cloud_offline = false;
-                        if let Some(ts) = cloud_synced_at {
-                            rt.last_cloud_synced_at = Some(ts);
-                        }
-                    }
-                    Some(err) => {
-                        let offline = is_offline_error(err);
-                        rt.cloud_offline = offline;
-                        rt.cloud_error = Some(if offline {
+                DestExecResult::Failed(err) => {
+                    let offline = is_offline_error(&err);
+                    if let Ok(mut rt) = self.runtime.lock() {
+                        let entry = rt.per_dest.entry(dest.id.clone()).or_default();
+                        entry.syncing = false;
+                        entry.unplugged = false;
+                        entry.offline = offline;
+                        entry.error = Some(if offline {
                             format!("Offline · saved locally ({err})")
                         } else {
                             err.to_string()
                         });
                     }
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
                 }
-            } else {
-                rt.cloud_error = None;
-                rt.cloud_offline = false;
             }
+        }
 
-            if usb_cfg.is_some() {
-                rt.usb_unplugged = usb_unplugged;
-                match &usb_err {
-                    None => {
-                        rt.usb_error = None;
-                        if let Some(ts) = usb_synced_at {
-                            rt.last_usb_synced_at = Some(ts);
+        // Pass 2: Full Convergence — re-push converged local snapshot to every earlier reachable
+        // destination that synced before the last destination which brought newer items.
+        if let Some(changed_idx) = last_local_change_idx {
+            let earlier: Vec<usize> = succeeded_indices
+                .iter()
+                .copied()
+                .filter(|&i| i < changed_idx)
+                .collect();
+
+            for idx in earlier {
+                let dest = &active_dests[idx];
+                match self.execute_destination_sync(vault, dest, background).await {
+                    DestExecResult::Unplugged => {
+                        if let Ok(mut rt) = self.runtime.lock() {
+                            let entry = rt.per_dest.entry(dest.id.clone()).or_default();
+                            entry.syncing = false;
+                            entry.unplugged = true;
+                            entry.error = None;
                         }
                     }
-                    Some(err) => {
-                        rt.usb_error = Some(err.to_string());
+                    DestExecResult::Synced(outcome) => {
+                        total_summary.accumulate(&outcome.summary);
+                        latest_snapshot = Some(outcome.snapshot);
+                        if let Ok(mut rt) = self.runtime.lock() {
+                            let entry = rt.per_dest.entry(dest.id.clone()).or_default();
+                            entry.syncing = false;
+                            entry.unplugged = false;
+                            entry.offline = false;
+                            entry.error = None;
+                            entry.last_synced_at = Some(outcome.synced_at);
+                        }
+                    }
+                    DestExecResult::Failed(err) => {
+                        let offline = is_offline_error(&err);
+                        if let Ok(mut rt) = self.runtime.lock() {
+                            let entry = rt.per_dest.entry(dest.id.clone()).or_default();
+                            entry.syncing = false;
+                            entry.offline = offline;
+                            entry.error = Some(err.to_string());
+                        }
+                        if first_err.is_none() {
+                            first_err = Some(err);
+                        }
                     }
                 }
-            } else {
-                rt.usb_error = None;
-                rt.usb_unplugged = false;
             }
+        }
 
-            if cloud_err.is_none() && usb_err.is_none() {
+        if let Ok(mut rt) = self.runtime.lock() {
+            rt.syncing = false;
+            rt.last_attempt_instant = Some(Instant::now());
+            for state in rt.per_dest.values_mut() {
+                state.syncing = false;
+            }
+            if first_err.is_none() {
                 rt.last_summary = Some(total_summary.clone());
             }
         }
 
-        if let Some(err) = cloud_err {
-            return Err(err);
-        }
-        if let Some(err) = usb_err {
+        if let Some(err) = first_err {
             return Err(err);
         }
 
@@ -519,6 +569,158 @@ impl SyncEngine {
             snapshot,
             status,
         })
+    }
+
+    /// Backward-compatible alias for `sync_all`.
+    pub async fn sync_now(
+        &self,
+        vault: &VaultManager,
+        background: bool,
+    ) -> Result<SyncNowResponse, VaultError> {
+        self.sync_all(vault, background).await
+    }
+
+    /// Syncs a single configured destination by ID.
+    pub async fn sync_single(
+        &self,
+        vault: &VaultManager,
+        destination_id: &str,
+        background: bool,
+    ) -> Result<SyncNowResponse, VaultError> {
+        let _guard = self.op_lock.lock().await;
+
+        let initial_clone = vault.snapshot_for_sync()?;
+        let dest = initial_clone
+            .sync_config
+            .find_destination(destination_id)
+            .cloned()
+            .ok_or_else(|| {
+                VaultError::NotFound(format!("Sync destination {destination_id}"))
+            })?;
+
+        if let Ok(mut rt) = self.runtime.lock() {
+            rt.syncing = true;
+            rt.last_attempt_instant = Some(Instant::now());
+            rt.per_dest.entry(dest.id.clone()).or_default().syncing = true;
+        }
+
+        let exec = self.execute_destination_sync(vault, &dest, background).await;
+
+        let mut summary = MergeSummary::default();
+        let mut latest_snapshot: Option<VaultSnapshot> = None;
+        let mut result_err: Option<VaultError> = None;
+
+        match exec {
+            DestExecResult::Unplugged => {
+                if let Ok(mut rt) = self.runtime.lock() {
+                    let entry = rt.per_dest.entry(dest.id.clone()).or_default();
+                    entry.syncing = false;
+                    entry.unplugged = true;
+                    entry.offline = false;
+                    entry.error = None;
+                }
+            }
+            DestExecResult::Synced(outcome) => {
+                summary = outcome.summary;
+                latest_snapshot = Some(outcome.snapshot);
+                if let Ok(mut rt) = self.runtime.lock() {
+                    let entry = rt.per_dest.entry(dest.id.clone()).or_default();
+                    entry.syncing = false;
+                    entry.unplugged = false;
+                    entry.offline = false;
+                    entry.error = None;
+                    entry.last_synced_at = Some(outcome.synced_at);
+                    rt.last_summary = Some(summary.clone());
+                }
+            }
+            DestExecResult::Failed(err) => {
+                let offline = is_offline_error(&err);
+                if let Ok(mut rt) = self.runtime.lock() {
+                    let entry = rt.per_dest.entry(dest.id.clone()).or_default();
+                    entry.syncing = false;
+                    entry.unplugged = false;
+                    entry.offline = offline;
+                    entry.error = Some(if offline {
+                        format!("Offline · saved locally ({err})")
+                    } else {
+                        err.to_string()
+                    });
+                }
+                result_err = Some(err);
+            }
+        }
+
+        if let Ok(mut rt) = self.runtime.lock() {
+            rt.syncing = false;
+            rt.last_attempt_instant = Some(Instant::now());
+        }
+
+        if let Some(err) = result_err {
+            return Err(err);
+        }
+
+        let snapshot = match latest_snapshot {
+            Some(s) => s,
+            None => vault.get_snapshot()?,
+        };
+        let status = self.get_status(vault);
+
+        Ok(SyncNowResponse {
+            summary,
+            snapshot,
+            status,
+        })
+    }
+
+    async fn execute_destination_sync(
+        &self,
+        vault: &VaultManager,
+        dest: &SyncDestination,
+        background: bool,
+    ) -> DestExecResult {
+        if dest.is_removable_usb {
+            let Some(raw_folder) = dest.provider.folder_path() else {
+                return DestExecResult::Failed(VaultError::Validation(
+                    "Removable USB destination requires a folder path.".to_string(),
+                ));
+            };
+            let folder_path = std::path::PathBuf::from(raw_folder);
+            let mounted = tokio::task::spawn_blocking(move || is_usb_mirror_mounted(&folder_path))
+                .await
+                .unwrap_or(false);
+
+            if !mounted {
+                return DestExecResult::Unplugged;
+            }
+
+            let ensure_path = std::path::PathBuf::from(raw_folder);
+            let dir_ready = tokio::task::spawn_blocking(move || {
+                if !ensure_path.exists() {
+                    std::fs::create_dir_all(&ensure_path).map_err(|e| {
+                        VaultError::Sync(format!(
+                            "Failed to prepare USB mirror folder {}: {e}",
+                            ensure_path.display()
+                        ))
+                    })?;
+                }
+                Ok::<(), VaultError>(())
+            })
+            .await
+            .map_err(|e| VaultError::Sync(format!("USB mirror task failed: {e}")))
+            .and_then(|r| r);
+
+            if let Err(err) = dir_ready {
+                return DestExecResult::Failed(err);
+            }
+        }
+
+        match self
+            .sync_single_provider(vault, &dest.provider, background)
+            .await
+        {
+            Ok(outcome) => DestExecResult::Synced(outcome),
+            Err(err) => DestExecResult::Failed(err),
+        }
     }
 
     async fn sync_single_provider(
@@ -536,7 +738,6 @@ impl SyncEngine {
 
             match remote_opt {
                 None => {
-                    // Fresh remote target: upload current encrypted vault directly.
                     let mut local_updated = clone.document.0.clone();
                     local_updated.last_synced_at = Some(now.clone());
 
@@ -580,7 +781,6 @@ impl SyncEngine {
                     }
                 }
                 Some(remote_data) => {
-                    // Decrypt remote vault envelope; abort immediately if passphrase does not match.
                     let (header, _aad, _ct) = parse_envelope(&remote_data.bytes)?;
                     let remote_salt = header.decode_salt()?;
 
@@ -590,8 +790,6 @@ impl SyncEngine {
                                 .map_err(|_| VaultError::SyncDecryptionFailed)?;
                             (pt, None)
                         } else {
-                            // Remote was created with a different salt (e.g. another independent device
-                            // with the same master passphrase). Verify using the session passphrase.
                             let (h, r_key, r_salt, pt) =
                                 decrypt_with_passphrase(&remote_data.bytes, &clone.passphrase)
                                     .map_err(|_| VaultError::SyncDecryptionFailed)?;
@@ -599,9 +797,13 @@ impl SyncEngine {
                         };
 
                     let remote_doc = ZeroizingVaultDocument(
-                        serde_json::from_slice::<VaultDocument>(&remote_plaintext).map_err(|e| {
-                            VaultError::InvalidFormat(format!("Malformed remote vault JSON: {e}"))
-                        })?,
+                        serde_json::from_slice::<VaultDocument>(&remote_plaintext).map_err(
+                            |e| {
+                                VaultError::InvalidFormat(format!(
+                                    "Malformed remote vault JSON: {e}"
+                                ))
+                            },
+                        )?,
                     );
 
                     let mut merge = merge_vault_documents(&clone.document, &remote_doc);
@@ -613,9 +815,11 @@ impl SyncEngine {
                     };
 
                     if merge.remote_changed {
-                        let mut remote_payload_doc = ZeroizingVaultDocument(merge.document.clone());
+                        let mut remote_payload_doc =
+                            ZeroizingVaultDocument(merge.document.clone());
                         remote_payload_doc.sync_config = None;
-                        let plaintext = Zeroizing::new(serde_json::to_vec(&remote_payload_doc.0)?);
+                        let plaintext =
+                            Zeroizing::new(serde_json::to_vec(&remote_payload_doc.0)?);
                         let (envelope, _hdr) = encrypt_with_key(
                             enc_key,
                             enc_salt,
@@ -634,7 +838,6 @@ impl SyncEngine {
                         }
                     }
 
-                    // Persist locally whenever remote brought changes, last_synced_at changed, or key adopted
                     match vault.apply_merged_document(
                         clone.base_revision,
                         merge.document,
@@ -661,7 +864,8 @@ impl SyncEngine {
         ))
     }
 
-    /// Bootstraps a vault onto a brand-new machine directly from the Lock Screen.
+    /// Bootstraps a vault onto a brand-new machine directly from the Lock Screen,
+    /// adding the bootstrapped provider as the first `SyncDestination` inside the restored vault.
     pub async fn bootstrap_from_cloud(
         &self,
         vault: &VaultManager,
@@ -676,17 +880,17 @@ impl SyncEngine {
         }
 
         config.normalize();
-        let provider_cfg = config.active_cloud_provider().cloned().ok_or_else(|| {
+        let dest = config.first_active_destination().cloned().ok_or_else(|| {
             VaultError::Validation(
-                "A remote cloud provider configuration is required to restore.".to_string(),
+                "A remote sync destination configuration is required to restore.".to_string(),
             )
         })?;
-        provider_cfg.validate()?;
+        dest.validate()?;
 
-        let provider = Self::build_provider(&provider_cfg)?;
+        let provider = Self::build_provider(&dest.provider)?;
         let remote = provider.pull_remote_bytes().await?.ok_or_else(|| {
             VaultError::Sync(
-                "No remote vault file was found at that cloud location. Verify your path, bucket, or URL."
+                "No remote vault file was found at that location. Verify your path, bucket, or URL."
                     .to_string(),
             )
         })?;
@@ -713,8 +917,16 @@ impl SyncEngine {
         )?;
 
         if let Ok(mut rt) = self.runtime.lock() {
+            let mut per_dest = HashMap::new();
+            per_dest.insert(
+                dest.id,
+                DestinationRuntimeState {
+                    last_synced_at: Some(now),
+                    ..DestinationRuntimeState::default()
+                },
+            );
             *rt = SyncRuntimeState {
-                last_cloud_synced_at: Some(now),
+                per_dest,
                 last_attempt_instant: Some(Instant::now()),
                 ..SyncRuntimeState::default()
             };
@@ -723,9 +935,6 @@ impl SyncEngine {
         Ok(snap)
     }
 
-    /// Advances and returns the debounce generation if auto-sync-on-save is active.
-    /// The UI layer sleeps `DEBOUNCE_MILLIS` and then checks `is_debounce_current(gen)`
-    /// before triggering a background `sync_now`.
     pub fn begin_debounced_sync(&self, vault: &VaultManager) -> Option<(u64, Duration)> {
         let (Some(cfg), _) = vault.get_sync_metadata()? else {
             return None;
@@ -740,6 +949,12 @@ impl SyncEngine {
     pub fn is_debounce_current(&self, gen: u64) -> bool {
         self.debounce_gen.load(Ordering::SeqCst) == gen
     }
+}
+
+enum DestExecResult {
+    Unplugged,
+    Synced(SingleTargetSyncOutcome),
+    Failed(VaultError),
 }
 
 fn is_offline_error(err: &VaultError) -> bool {

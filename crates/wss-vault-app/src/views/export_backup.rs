@@ -1,13 +1,13 @@
 use iced::widget::{
-    Space, button, column, container, horizontal_rule, row, scrollable, text, text_input,
+    button, column, container, row, scrollable, text, text_input,
 };
 use iced::{Alignment, Element, Length};
 
 use crate::app::{Message, WssVaultApp};
+use crate::icons::vault_icon;
 use crate::theme::{
-    FONT_MEDIUM, FONT_MONO, FONT_SEMIBOLD, chip_button, elevated_card_container, ghost_button,
-    hairline_rule, modal_card_container, primary_button, scrollable_style, secondary_button,
-    text_input_style,
+    FONT_MEDIUM, FONT_MONO, FONT_SEMIBOLD, canvas_container, card_container, chip_button,
+    primary_button, scrollable_style, secondary_button, text_input_style,
 };
 use crate::views::{
     SECRET_INPUT_LINE_HEIGHT, clipped_input, error_banner, field_label, ok_banner, redraw_guarded,
@@ -19,28 +19,20 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     let p = mode.palette();
     let f = &app.export_form;
 
-    let header = row![
-        column![
-            text("Portable Export, KeePass KDBX & Import")
-                .size(17)
-                .font(FONT_SEMIBOLD)
-                .color(p.ink_primary()),
-            text("Zero lock-in: export encrypted .wssvault backups or industry-standard KeePass .kdbx")
-                .size(11)
-                .color(p.ink_secondary()),
-        ]
-        .spacing(2)
-        .width(Length::Fill),
-        button(text("×").size(16))
-            .padding([4, 10])
-            .style(ghost_button(mode))
-            .on_press(Message::CloseModal),
+    let header = column![
+        text("Export & Backup")
+            .size(18)
+            .font(FONT_SEMIBOLD)
+            .color(p.ink_primary()),
+        text("Zero lock-in: export encrypted .wssvault backups or industry-standard KeePass .kdbx archives.")
+            .size(12.5)
+            .color(p.ink_secondary()),
     ]
-    .align_y(Alignment::Center);
+    .spacing(4);
 
-    // Scope selector (All Vaults or single Sub-Vault)
+    // Scope selector (All Vaults or single Vault with icon)
     let mut scope_row = row![
-        button(text("All Vaults").size(11).font(FONT_MEDIUM))
+        button(text("All Vaults").size(11.5).font(FONT_MEDIUM))
             .padding([5, 10])
             .style(chip_button(mode, f.selected_sub_vault_id.is_none()))
             .on_press(Message::ExportSubVaultSelected(None)),
@@ -49,17 +41,29 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
 
     for v in &app.snapshot.vaults {
         let active = f.selected_sub_vault_id.as_deref() == Some(v.id.as_str());
+        let tint = if active {
+            p.ink_primary()
+        } else {
+            p.ink_secondary()
+        };
         scope_row = scope_row.push(
-            button(text(&v.name).size(11).font(FONT_MEDIUM))
-                .padding([5, 10])
-                .style(chip_button(mode, active))
-                .on_press(Message::ExportSubVaultSelected(Some(v.id.clone()))),
+            button(
+                row![
+                    vault_icon(&v.icon, 12.0, tint),
+                    text(&v.name).size(11.5).font(FONT_MEDIUM),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([5, 10])
+            .style(chip_button(mode, active))
+            .on_press(Message::ExportSubVaultSelected(Some(v.id.clone()))),
         );
     }
 
     let export_wss_card = container(
         column![
-            section_heading(mode, "EXPORT PORTABLE .WSSVAULT"),
+            section_heading(mode, "Export Portable .wssvault"),
             row![
                 clipped_input(
                     mode,
@@ -71,7 +75,7 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
                         .on_input(Message::ExportWssPathChanged)
                         .width(Length::Fill),
                 ),
-                button(text("Browse").size(11))
+                button(text("Browse").size(11.5).font(FONT_MEDIUM))
                     .padding([8, 12])
                     .style(secondary_button(mode))
                     .on_press(Message::ExportPickWssDest),
@@ -99,15 +103,15 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
                 .style(primary_button(mode))
                 .on_press(Message::ExportWssSubmit),
         ]
-        .spacing(8),
+        .spacing(10),
     )
     .width(Length::Fill)
-    .padding(14)
-    .style(elevated_card_container(mode));
+    .padding(16)
+    .style(card_container(mode));
 
     let export_kdbx_card = container(
         column![
-            section_heading(mode, "EXPORT STANDARD KEEPASS (.KDBX4)"),
+            section_heading(mode, "Export Standard KeePass (.kdbx4)"),
             row![
                 clipped_input(
                     mode,
@@ -119,7 +123,7 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
                         .on_input(Message::ExportKdbxPathChanged)
                         .width(Length::Fill),
                 ),
-                button(text("Browse").size(11))
+                button(text("Browse").size(11.5).font(FONT_MEDIUM))
                     .padding([8, 12])
                     .style(secondary_button(mode))
                     .on_press(Message::ExportPickKdbxDest),
@@ -144,15 +148,15 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
                 .style(secondary_button(mode))
                 .on_press(Message::ExportKdbxSubmit),
         ]
-        .spacing(8),
+        .spacing(10),
     )
     .width(Length::Fill)
-    .padding(14)
-    .style(elevated_card_container(mode));
+    .padding(16)
+    .style(card_container(mode));
 
     let import_wss_card = container(
         column![
-            section_heading(mode, "IMPORT & MERGE .WSSVAULT"),
+            section_heading(mode, "Import & Merge .wssvault"),
             row![
                 clipped_input(
                     mode,
@@ -164,7 +168,7 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
                         .on_input(Message::ImportWssPathChanged)
                         .width(Length::Fill),
                 ),
-                button(text("Browse").size(11))
+                button(text("Browse").size(11.5).font(FONT_MEDIUM))
                     .padding([8, 12])
                     .style(secondary_button(mode))
                     .on_press(Message::ImportPickWssSource),
@@ -189,42 +193,21 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
                 .style(secondary_button(mode))
                 .on_press(Message::ImportWssSubmit),
         ]
-        .spacing(8),
+        .spacing(10),
     )
     .width(Length::Fill)
-    .padding(14)
-    .style(elevated_card_container(mode));
-
-    let universal_import_banner = container(
-        row![
-            column![
-                section_heading(mode, "MIGRATING FROM ANOTHER PASSWORD MANAGER?"),
-                text("Import from Google/Chrome, Proton Pass, Bitwarden, 1Password, KeePass .kdbx, Apple, Firefox, LastPass, Dashlane, NordPass, Aegis, 2FAS & Ente.")
-                    .size(11)
-                    .color(p.ink_secondary()),
-            ]
-            .spacing(3)
-            .width(Length::Fill),
-            button(text("Universal Import →").size(12).font(FONT_SEMIBOLD))
-                .padding([8, 14])
-                .style(primary_button(mode))
-                .on_press(Message::OpenUniversalImportModal),
-        ]
-        .spacing(12)
-        .align_y(Alignment::Center),
-    )
-    .width(Length::Fill)
-    .padding(14)
-    .style(elevated_card_container(mode));
+    .padding(16)
+    .style(card_container(mode));
 
     let mut body = column![
-        universal_import_banner,
+        header,
         column![field_label(mode, "Export Scope"), scope_row].spacing(6),
         export_wss_card,
         export_kdbx_card,
         import_wss_card,
     ]
-    .spacing(12)
+    .spacing(16)
+    .max_width(840)
     .width(Length::Fill);
 
     if let Some(ref ok) = f.status_message {
@@ -234,33 +217,15 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         body = body.push(error_banner(mode, err.clone()));
     }
 
-    let footer = row![
-        Space::with_width(Length::Fill),
-        button(text("Close").size(12).font(FONT_MEDIUM))
-            .padding([8, 14])
-            .style(secondary_button(mode))
-            .on_press(Message::CloseModal),
-    ];
+    let centered = container(body).width(Length::Fill).align_x(Alignment::Center);
 
     container(
-        column![
-            header,
-            horizontal_rule(1).style(hairline_rule(mode)),
-            scrollable(body.padding([0, 6]))
-                .height(Length::Fill)
-                .style(scrollable_style(mode)),
-            horizontal_rule(1).style(hairline_rule(mode)),
-            footer,
-        ]
-        .spacing(12)
-        .width(Length::Fill)
-        .height(Length::Fill),
+        scrollable(centered.padding([24, 30]))
+            .height(Length::Fill)
+            .style(scrollable_style(mode)),
     )
-    .max_width(640)
-    .max_height(660)
     .width(Length::Fill)
     .height(Length::Fill)
-    .padding(20)
-    .style(modal_card_container(mode))
+    .style(canvas_container(mode))
     .into()
 }

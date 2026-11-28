@@ -1,10 +1,113 @@
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 use zeroize::Zeroize;
 
 use crate::error::VaultError;
 
 pub const DEFAULT_SYNC_FILENAME: &str = "wss-vault.wssvault";
 pub const DEFAULT_AUTO_SYNC_INTERVAL_SECS: u64 = 300;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncDestinationKind {
+    Cloud,
+    OfflineMirror,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncBrand {
+    CloudflareR2,
+    AwsS3,
+    BackblazeB2,
+    MinioS3,
+    NextcloudWebDav,
+    GenericWebDav,
+    GoogleDriveFolder,
+    SyncthingFolder,
+    UsbDrive,
+    LocalFolder,
+}
+
+impl SyncBrand {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            SyncBrand::CloudflareR2 => "Cloudflare R2",
+            SyncBrand::AwsS3 => "AWS S3",
+            SyncBrand::BackblazeB2 => "Backblaze B2",
+            SyncBrand::MinioS3 => "MinIO / S3",
+            SyncBrand::NextcloudWebDav => "Nextcloud WebDAV",
+            SyncBrand::GenericWebDav => "WebDAV",
+            SyncBrand::GoogleDriveFolder => "Google Drive Folder",
+            SyncBrand::SyncthingFolder => "Syncthing Folder",
+            SyncBrand::UsbDrive => "USB Pendrive",
+            SyncBrand::LocalFolder => "Local Folder",
+        }
+    }
+
+    pub fn default_kind(self) -> SyncDestinationKind {
+        match self {
+            SyncBrand::CloudflareR2
+            | SyncBrand::AwsS3
+            | SyncBrand::BackblazeB2
+            | SyncBrand::MinioS3
+            | SyncBrand::NextcloudWebDav
+            | SyncBrand::GenericWebDav
+            | SyncBrand::GoogleDriveFolder => SyncDestinationKind::Cloud,
+            SyncBrand::SyncthingFolder | SyncBrand::UsbDrive | SyncBrand::LocalFolder => {
+                SyncDestinationKind::OfflineMirror
+            }
+        }
+    }
+
+    pub fn infer_from_provider(provider: &SyncProviderConfig, is_removable_usb: bool) -> Self {
+        match provider {
+            SyncProviderConfig::S3(c) => {
+                let ep = c.endpoint_url.to_ascii_lowercase();
+                if ep.contains("r2.cloudflarestorage.com") {
+                    SyncBrand::CloudflareR2
+                } else if ep.contains("backblazeb2.com") {
+                    SyncBrand::BackblazeB2
+                } else if ep.contains("amazonaws.com") {
+                    SyncBrand::AwsS3
+                } else {
+                    SyncBrand::MinioS3
+                }
+            }
+            SyncProviderConfig::WebDav(c) => {
+                let u = c.url.to_ascii_lowercase();
+                if u.contains("nextcloud") || u.contains("remote.php/dav") {
+                    SyncBrand::NextcloudWebDav
+                } else {
+                    SyncBrand::GenericWebDav
+                }
+            }
+            SyncProviderConfig::Folder(c) => {
+                if is_removable_usb {
+                    return SyncBrand::UsbDrive;
+                }
+                Self::infer_from_folder_hint(&c.folder_path, false)
+            }
+        }
+    }
+
+    pub fn infer_from_folder_hint(hint: &str, is_usb: bool) -> Self {
+        if is_usb {
+            return SyncBrand::UsbDrive;
+        }
+        let lower = hint.to_ascii_lowercase();
+        if lower.contains("google") || lower.contains("gdrive") || lower.contains("insync") {
+            SyncBrand::GoogleDriveFolder
+        } else if lower.contains("syncthing") || lower.contains("/sync") || lower.contains("\\sync")
+        {
+            SyncBrand::SyncthingFolder
+        } else if lower.contains("nextcloud") || lower.contains("owncloud") {
+            SyncBrand::NextcloudWebDav
+        } else {
+            SyncBrand::LocalFolder
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Zeroize)]
 pub struct FolderSyncConfig {
@@ -61,6 +164,7 @@ pub struct WebDavSyncConfig {
 pub enum SyncProviderConfig {
     Folder(FolderSyncConfig),
     S3(S3SyncConfig),
+    #[serde(alias = "webdav")]
     WebDav(WebDavSyncConfig),
 }
 
@@ -83,9 +187,17 @@ impl SyncProviderConfig {
         }
     }
 
+    pub fn provider_badge(&self) -> &'static str {
+        match self {
+            SyncProviderConfig::Folder(_) => "Folder",
+            SyncProviderConfig::S3(_) => "S3",
+            SyncProviderConfig::WebDav(_) => "WebDAV",
+        }
+    }
+
     pub fn provider_label(&self) -> &'static str {
         match self {
-            SyncProviderConfig::Folder(_) => "Cloud Folder",
+            SyncProviderConfig::Folder(_) => "Synced Folder",
             SyncProviderConfig::S3(_) => "S3 / R2 / B2",
             SyncProviderConfig::WebDav(_) => "WebDAV",
         }
@@ -115,6 +227,13 @@ impl SyncProviderConfig {
                 format!("{host} / {} / {key}", c.bucket.trim())
             }
             SyncProviderConfig::WebDav(c) => c.url.trim().to_string(),
+        }
+    }
+
+    pub fn folder_path(&self) -> Option<&str> {
+        match self {
+            SyncProviderConfig::Folder(c) => Some(c.folder_path.as_str()),
+            _ => None,
         }
     }
 
@@ -257,8 +376,104 @@ impl SyncProviderConfig {
     }
 }
 
-/// Independent secondary USB / removable pendrive mirror target for 3-2-1 Sync.
-/// Safely syncs when the pendrive is mounted and skips quietly when unplugged.
+/// A single unlimited sync destination (Cloud provider or Offline / USB Mirror).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SyncDestination {
+    #[serde(default = "new_destination_id")]
+    pub id: String,
+    pub name: String,
+    pub kind: SyncDestinationKind,
+    pub brand: SyncBrand,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub is_removable_usb: bool,
+    pub provider: SyncProviderConfig,
+}
+
+impl SyncDestination {
+    pub fn new(
+        name: impl Into<String>,
+        kind: SyncDestinationKind,
+        brand: SyncBrand,
+        is_removable_usb: bool,
+        provider: SyncProviderConfig,
+    ) -> Self {
+        Self {
+            id: Uuid::new_v4().to_string(),
+            name: name.into(),
+            kind,
+            brand,
+            enabled: true,
+            is_removable_usb,
+            provider,
+        }
+    }
+
+    pub fn from_cloud_provider(provider: SyncProviderConfig) -> Self {
+        let brand = SyncBrand::infer_from_provider(&provider, false);
+        let name = brand.display_name().to_string();
+        Self::new(name, SyncDestinationKind::Cloud, brand, false, provider)
+    }
+
+    pub fn new_usb_mirror(
+        name: impl Into<String>,
+        folder_path: impl Into<String>,
+        filename: impl Into<String>,
+    ) -> Self {
+        Self::new(
+            name,
+            SyncDestinationKind::OfflineMirror,
+            SyncBrand::UsbDrive,
+            true,
+            SyncProviderConfig::Folder(FolderSyncConfig {
+                folder_path: folder_path.into(),
+                filename: filename.into(),
+            }),
+        )
+    }
+
+    pub fn normalize(&mut self) {
+        if self.id.trim().is_empty() {
+            self.id = Uuid::new_v4().to_string();
+        }
+        self.provider.normalize();
+        let trimmed = self.name.trim().to_string();
+        self.name = if trimmed.is_empty() {
+            self.brand.display_name().to_string()
+        } else {
+            trimmed
+        };
+        if !matches!(self.provider, SyncProviderConfig::Folder(_)) {
+            self.is_removable_usb = false;
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), VaultError> {
+        self.provider.validate()
+    }
+
+    pub fn target_summary(&self) -> String {
+        self.provider.target_summary()
+    }
+
+    pub fn provider_badge(&self) -> &'static str {
+        if self.is_removable_usb {
+            "USB"
+        } else {
+            self.provider.provider_badge()
+        }
+    }
+}
+
+impl Zeroize for SyncDestination {
+    fn zeroize(&mut self) {
+        self.provider.zeroize();
+    }
+}
+
+/// Legacy single USB pendrive mirror struct retained for transparent migration
+/// of pre-v2 `.wssvault` files into `SyncConfig.destinations`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UsbMirrorConfig {
     #[serde(default = "default_true")]
@@ -271,43 +486,6 @@ pub struct UsbMirrorConfig {
 }
 
 impl UsbMirrorConfig {
-    pub fn normalize(&mut self) {
-        self.folder_path = self.folder_path.trim().to_string();
-        self.file_name = if self.file_name.trim().is_empty() {
-            DEFAULT_SYNC_FILENAME.to_string()
-        } else {
-            self.file_name.trim().to_string()
-        };
-        self.label = self
-            .label
-            .as_ref()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-    }
-
-    pub fn validate(&self) -> Result<(), VaultError> {
-        if !self.enabled {
-            return Ok(());
-        }
-        if self.folder_path.trim().is_empty() {
-            return Err(VaultError::Validation(
-                "USB Mirror folder path cannot be empty when USB Mirror is enabled.".to_string(),
-            ));
-        }
-        let filename = self.file_name.trim();
-        if filename.is_empty()
-            || filename.contains('/')
-            || filename.contains('\\')
-            || filename.contains("..")
-        {
-            return Err(VaultError::Validation(
-                "USB Mirror filename must be a simple filename (e.g. wss-vault.wssvault)."
-                    .to_string(),
-            ));
-        }
-        Ok(())
-    }
-
     pub fn display_label(&self) -> String {
         if let Some(ref lbl) = self.label {
             if !lbl.trim().is_empty() {
@@ -322,16 +500,6 @@ impl UsbMirrorConfig {
             .unwrap_or_else(|| "USB Pendrive".to_string())
     }
 
-    pub fn target_summary(&self) -> String {
-        let filename = if self.file_name.trim().is_empty() {
-            DEFAULT_SYNC_FILENAME
-        } else {
-            self.file_name.trim()
-        };
-        let folder = self.folder_path.trim().trim_end_matches(['/', '\\']);
-        format!("{folder}/{filename}")
-    }
-
     pub fn to_folder_config(&self) -> FolderSyncConfig {
         FolderSyncConfig {
             folder_path: self.folder_path.trim().to_string(),
@@ -344,80 +512,144 @@ impl UsbMirrorConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SyncConfig {
-    /// Primary BYOC Cloud / Synced Folder target. Optional so USB-only sync works cleanly.
-    /// Backward compatible with legacy configs where `"provider"` was always present.
+#[derive(Debug, Clone, Deserialize)]
+struct SyncConfigRaw {
     #[serde(default)]
-    pub provider: Option<SyncProviderConfig>,
-    /// Whether the primary Cloud target is active. Defaults to `true` for legacy configs.
+    destinations: Vec<SyncDestination>,
+    #[serde(default)]
+    provider: Option<SyncProviderConfig>,
     #[serde(default = "default_true")]
-    pub cloud_enabled: bool,
-    /// Optional independent USB pendrive mirror target for 3-2-1 resilience.
+    cloud_enabled: bool,
     #[serde(default)]
-    pub usb_mirror: Option<UsbMirrorConfig>,
+    usb_mirror: Option<UsbMirrorConfig>,
+    #[serde(default = "default_true")]
+    auto_sync_on_save: bool,
+    #[serde(default = "default_auto_sync_interval")]
+    auto_sync_interval_secs: u64,
+}
+
+/// Unlimited Multi-Target Sync configuration stored encrypted inside the local `.wssvault`.
+/// Automatically migrates legacy single `provider` + `usb_mirror` JSON into `destinations` on load.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(from = "SyncConfigRaw")]
+pub struct SyncConfig {
+    #[serde(default)]
+    pub destinations: Vec<SyncDestination>,
     #[serde(default = "default_true")]
     pub auto_sync_on_save: bool,
     #[serde(default = "default_auto_sync_interval")]
     pub auto_sync_interval_secs: u64,
 }
 
-impl SyncConfig {
-    pub fn cloud_only(provider: SyncProviderConfig) -> Self {
+impl From<SyncConfigRaw> for SyncConfig {
+    fn from(raw: SyncConfigRaw) -> Self {
+        let mut destinations = raw.destinations;
+
+        // Backward-compatible migration from legacy single provider + usb_mirror format
+        if destinations.is_empty() {
+            if let Some(provider) = raw.provider {
+                let brand = SyncBrand::infer_from_provider(&provider, false);
+                let mut dest = SyncDestination::new(
+                    brand.display_name(),
+                    SyncDestinationKind::Cloud,
+                    brand,
+                    false,
+                    provider,
+                );
+                dest.enabled = raw.cloud_enabled;
+                destinations.push(dest);
+            }
+            if let Some(usb) = raw.usb_mirror {
+                let mut dest = SyncDestination::new_usb_mirror(
+                    usb.display_label(),
+                    usb.folder_path,
+                    usb.file_name,
+                );
+                dest.enabled = usb.enabled;
+                destinations.push(dest);
+            }
+        }
+
+        let mut cfg = Self {
+            destinations,
+            auto_sync_on_save: raw.auto_sync_on_save,
+            auto_sync_interval_secs: raw.auto_sync_interval_secs,
+        };
+        cfg.normalize();
+        cfg
+    }
+}
+
+impl Default for SyncConfig {
+    fn default() -> Self {
         Self {
-            provider: Some(provider),
-            cloud_enabled: true,
-            usb_mirror: None,
+            destinations: Vec::new(),
+            auto_sync_on_save: true,
+            auto_sync_interval_secs: DEFAULT_AUTO_SYNC_INTERVAL_SECS,
+        }
+    }
+}
+
+impl SyncConfig {
+    pub fn single_destination(dest: SyncDestination) -> Self {
+        Self {
+            destinations: vec![dest],
             auto_sync_on_save: true,
             auto_sync_interval_secs: DEFAULT_AUTO_SYNC_INTERVAL_SECS,
         }
     }
 
-    pub fn active_cloud_provider(&self) -> Option<&SyncProviderConfig> {
-        if self.cloud_enabled {
-            self.provider.as_ref()
-        } else {
-            None
-        }
+    pub fn cloud_only(provider: SyncProviderConfig) -> Self {
+        Self::single_destination(SyncDestination::from_cloud_provider(provider))
     }
 
-    pub fn active_usb_mirror(&self) -> Option<&UsbMirrorConfig> {
-        self.usb_mirror.as_ref().filter(|u| u.enabled)
+    pub fn active_destinations(&self) -> impl Iterator<Item = &SyncDestination> {
+        self.destinations.iter().filter(|d| d.enabled)
+    }
+
+    pub fn first_active_destination(&self) -> Option<&SyncDestination> {
+        self.destinations.iter().find(|d| d.enabled)
     }
 
     pub fn has_any_active_target(&self) -> bool {
-        self.active_cloud_provider().is_some() || self.active_usb_mirror().is_some()
+        self.destinations.iter().any(|d| d.enabled)
+    }
+
+    pub fn find_destination(&self, id: &str) -> Option<&SyncDestination> {
+        self.destinations.iter().find(|d| d.id == id)
     }
 
     pub fn normalize(&mut self) {
-        if let Some(ref mut p) = self.provider {
-            p.normalize();
-        }
-        if let Some(ref mut u) = self.usb_mirror {
-            u.normalize();
+        for dest in &mut self.destinations {
+            dest.normalize();
         }
     }
 
     pub fn validate(&self) -> Result<(), VaultError> {
-        if let Some(p) = self.active_cloud_provider() {
-            p.validate()?;
-        }
-        if let Some(u) = self.active_usb_mirror() {
-            u.validate()?;
-        }
-        if !self.has_any_active_target() {
-            return Err(VaultError::Validation(
-                "Enable at least one sync target (BYOC Cloud or USB Pendrive Mirror).".to_string(),
-            ));
+        for dest in &self.destinations {
+            if dest.enabled {
+                dest.validate()?;
+            }
         }
         Ok(())
+    }
+
+    /// Preserves stored secrets for any destination whose ID matches an existing destination
+    /// and whose incoming secret field was left blank in an edit form.
+    pub fn merge_preserved_secrets(&mut self, existing: Option<&SyncConfig>) {
+        let Some(prev) = existing else { return };
+        for dest in &mut self.destinations {
+            if let Some(old) = prev.find_destination(&dest.id) {
+                dest.provider.merge_preserved_secret(Some(&old.provider));
+            }
+        }
     }
 }
 
 impl Zeroize for SyncConfig {
     fn zeroize(&mut self) {
-        if let Some(ref mut p) = self.provider {
-            p.zeroize();
+        for dest in &mut self.destinations {
+            dest.zeroize();
         }
     }
 }
@@ -428,7 +660,7 @@ impl Drop for SyncConfig {
     }
 }
 
-/// Non-sensitive UI representation of the configured provider.
+/// Non-sensitive UI representation of a configured provider.
 /// NEVER includes S3 `secret_access_key` or WebDAV `password`/token.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "provider", rename_all = "snake_case")]
@@ -478,6 +710,10 @@ impl From<&SyncProviderConfig> for SyncProviderPublicConfig {
             },
         }
     }
+}
+
+fn new_destination_id() -> String {
+    Uuid::new_v4().to_string()
 }
 
 fn default_sync_filename() -> String {

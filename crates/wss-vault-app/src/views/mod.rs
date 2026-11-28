@@ -14,15 +14,17 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self as adv_renderer, Quad};
 use iced::advanced::widget::{Operation, Tree, Widget};
 use iced::advanced::{Clipboard, Shell, mouse, overlay};
-use iced::widget::{Space, TextInput, button, column, container, row, svg, text, text_input};
+use iced::widget::{TextInput, button, column, container, row, svg, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Event, Length, Rectangle, Shadow, Size, Theme, Vector};
 
 use wss_vault_core::vault::models::ItemType;
 
 use crate::app::{Message, ToastState};
+use crate::icons::{UiIcon, ui_icon};
 use crate::theme::{
     BRAND_M2_SVG_BYTES, FONT_MEDIUM, FONT_MONO, FONT_SEMIBOLD, ThemeMode, ToastTone,
-    badge_container, ghost_button, secondary_button, text_input_style, toast_container, with_alpha,
+    badge_container, ghost_button, monogram_container, secondary_button, text_input_style,
+    toast_container, with_alpha,
 };
 
 /// Generous single-line height for password/secret inputs so descenders (`j`, `g`, `p`, `q`, `y`)
@@ -529,11 +531,19 @@ pub fn copyable_field_row<'a>(
     let mut actions = row![].spacing(6).align_y(Alignment::Center);
 
     if let Some(key) = secret_key {
+        let eye_ico = if revealed { UiIcon::EyeOff } else { UiIcon::Eye };
         actions = actions.push(
-            button(text(if revealed { "Hide" } else { "Show" }).size(11))
-                .padding([4, 8])
-                .style(ghost_button(mode))
-                .on_press(Message::ToggleRevealField(key.to_string())),
+            button(
+                row![
+                    ui_icon(eye_ico, 12.0, p.ink_secondary()),
+                    text(if revealed { "Hide" } else { "Show" }).size(11),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .padding([4, 8])
+            .style(ghost_button(mode))
+            .on_press(Message::ToggleRevealField(key.to_string())),
         );
     }
 
@@ -564,13 +574,48 @@ pub fn copyable_field_row<'a>(
     }
 }
 
+pub fn monogram_initials(title: &str) -> String {
+    let words: Vec<&str> = title
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let raw = if words.len() >= 2 {
+        let a = words[0].chars().next().unwrap_or('?');
+        let b = words[1].chars().next().unwrap_or('?');
+        format!("{a}{b}")
+    } else if let Some(first) = words.first() {
+        first.chars().take(2).collect::<String>()
+    } else {
+        "VA".to_string()
+    };
+    raw.to_uppercase()
+}
+
+pub fn monogram_badge<'a>(mode: ThemeMode, title: &str, size: f32) -> Element<'a, Message> {
+    let p = mode.palette();
+    let font_size = if size >= 40.0 { 15.0 } else { 12.0 };
+    let radius = if size >= 40.0 { 10.0 } else { 8.0 };
+    container(
+        text(monogram_initials(title))
+            .size(font_size)
+            .font(FONT_SEMIBOLD)
+            .color(p.ink_primary()),
+    )
+    .width(Length::Fixed(size))
+    .height(Length::Fixed(size))
+    .align_x(Alignment::Center)
+    .align_y(Alignment::Center)
+    .style(monogram_container(mode, radius))
+    .into()
+}
+
 pub fn toast_overlay<'a>(mode: ThemeMode, toast: &'a ToastState) -> Element<'a, Message> {
     let p = mode.palette();
-    let accent_color = match toast.tone {
-        ToastTone::Accent => p.accent_highlight(),
-        ToastTone::Ok => p.status_ok(),
-        ToastTone::Warn => p.status_warn(),
-        ToastTone::Danger => p.status_danger(),
+    let (accent_color, icon) = match toast.tone {
+        ToastTone::Accent => (p.accent_highlight(), UiIcon::Key),
+        ToastTone::Ok => (p.status_ok(), UiIcon::Check),
+        ToastTone::Warn => (p.status_warn(), UiIcon::Warn),
+        ToastTone::Danger => (p.status_danger(), UiIcon::Warn),
     };
 
     let detail_text = if toast.is_clipboard_countdown {
@@ -596,13 +641,10 @@ pub fn toast_overlay<'a>(mode: ThemeMode, toast: &'a ToastState) -> Element<'a, 
 
     let card = container(
         row![
-            container(Space::with_width(0))
-                .width(Length::Fixed(8.0))
-                .height(Length::Fixed(8.0))
-                .style(crate::theme::dot_container(accent_color)),
+            ui_icon(icon, 15.0, accent_color),
             body,
-            button(text("×").size(14))
-                .padding([2, 6])
+            button(ui_icon(UiIcon::Close, 13.0, p.ink_secondary()))
+                .padding([4, 6])
                 .style(ghost_button(mode))
                 .on_press(Message::DismissToast),
         ]
