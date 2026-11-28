@@ -19,3 +19,7 @@ uuid = { version = "1", features = ["v4"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 zeroize = "1.8"
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+
+[dev-dependencies]
+iced_tiny_skia = { version = "0.13", default-features = false, features = ["svg"] }
+tiny-skia = "0.11"

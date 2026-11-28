@@ -12,7 +12,10 @@ use crate::theme::{
     danger_button, elevated_card_container, ghost_button, hairline_rule, modal_card_container,
     primary_button, scrollable_style, secondary_button, text_input_style, with_alpha,
 };
-use crate::views::{error_banner, field_label, format_relative_sync_time, ok_banner};
+use crate::views::{
+    SECRET_INPUT_LINE_HEIGHT, error_banner, field_label, format_relative_sync_time, ok_banner,
+    redraw_guarded,
+};
 
 pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     let mode = app.theme_mode;
@@ -641,12 +644,17 @@ fn s3_tab<'a>(mode: ThemeMode, f: &'a CloudSyncForm) -> Element<'a, Message> {
             .width(Length::Fill),
             column![
                 field_label(mode, "Secret Access Key"),
-                text_input(secret_placeholder, &f.s3_secret_access_key)
-                    .secure(true)
-                    .size(12)
-                    .padding([8, 10])
-                    .style(text_input_style(mode))
-                    .on_input(Message::SyncS3SecretKeyChanged),
+                redraw_guarded(
+                    text_input(secret_placeholder, &f.s3_secret_access_key)
+                        .secure(true)
+                        .size(12)
+                        .line_height(SECRET_INPUT_LINE_HEIGHT)
+                        .padding([8, 10])
+                        .style(text_input_style(mode))
+                        .on_input(Message::SyncS3SecretKeyChanged),
+                    true,
+                    &f.s3_secret_access_key,
+                ),
             ]
             .spacing(4)
             .width(Length::Fill),
@@ -718,12 +726,17 @@ fn webdav_tab<'a>(mode: ThemeMode, f: &'a CloudSyncForm) -> Element<'a, Message>
                 .width(Length::Fill),
                 column![
                     field_label(mode, "Password / App Password"),
-                    text_input(pass_placeholder, &f.webdav_password)
-                        .secure(true)
-                        .size(12)
-                        .padding([8, 10])
-                        .style(text_input_style(mode))
-                        .on_input(Message::SyncWebDavPassChanged),
+                    redraw_guarded(
+                        text_input(pass_placeholder, &f.webdav_password)
+                            .secure(true)
+                            .size(12)
+                            .line_height(SECRET_INPUT_LINE_HEIGHT)
+                            .padding([8, 10])
+                            .style(text_input_style(mode))
+                            .on_input(Message::SyncWebDavPassChanged),
+                        true,
+                        &f.webdav_password,
+                    ),
                 ]
                 .spacing(4)
                 .width(Length::Fill),
@@ -734,12 +747,17 @@ fn webdav_tab<'a>(mode: ThemeMode, f: &'a CloudSyncForm) -> Element<'a, Message>
         col = col.push(
             column![
                 field_label(mode, "Bearer Access Token"),
-                text_input(pass_placeholder, &f.webdav_password)
-                    .secure(true)
-                    .size(12)
-                    .padding([8, 10])
-                    .style(text_input_style(mode))
-                    .on_input(Message::SyncWebDavPassChanged),
+                redraw_guarded(
+                    text_input(pass_placeholder, &f.webdav_password)
+                        .secure(true)
+                        .size(12)
+                        .line_height(SECRET_INPUT_LINE_HEIGHT)
+                        .padding([8, 10])
+                        .style(text_input_style(mode))
+                        .on_input(Message::SyncWebDavPassChanged),
+                    true,
+                    &f.webdav_password,
+                ),
             ]
             .spacing(4),
         );

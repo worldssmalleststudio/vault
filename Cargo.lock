@@ -5362,8 +5362,10 @@ version = "0.2.0"
 dependencies = [
  "chrono",
  "iced",
+ "iced_tiny_skia",
  "image",
  "rfd",
+ "tiny-skia",
  "tokio",
  "uuid",
  "wss-vault-core",

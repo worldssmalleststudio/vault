@@ -11,7 +11,9 @@ use crate::theme::{
     elevated_card_container, ghost_button, hairline_rule, modal_card_container, primary_button,
     scrollable_style, secondary_button, text_input_style, with_alpha,
 };
-use crate::views::{error_banner, field_label, section_heading};
+use crate::views::{
+    SECRET_INPUT_LINE_HEIGHT, error_banner, field_label, redraw_guarded, section_heading,
+};
 
 const SUPPORTED_PROVIDERS: &[&str] = &[
     "Google / Chrome",
@@ -168,13 +170,18 @@ fn view_step_pick(app: &WssVaultApp, mode: ThemeMode) -> Element<'_, Message> {
                 col = col.push(
                     column![
                         field_label(mode, "KEEPASS .KDBX PASSPHRASE (REQUIRED TO DECRYPT)"),
-                        text_input("Enter KeePass database passphrase…", state.kdbx_passphrase.as_str())
-                            .secure(true)
-                            .size(12)
-                            .padding([9, 10])
-                            .style(text_input_style(mode))
-                            .on_input(Message::UniversalImportPassphraseChanged)
-                            .on_submit(Message::UniversalImportRunPreview),
+                        redraw_guarded(
+                            text_input("Enter KeePass database passphrase…", state.kdbx_passphrase.as_str())
+                                .secure(true)
+                                .size(12)
+                                .line_height(SECRET_INPUT_LINE_HEIGHT)
+                                .padding([9, 10])
+                                .style(text_input_style(mode))
+                                .on_input(Message::UniversalImportPassphraseChanged)
+                                .on_submit(Message::UniversalImportRunPreview),
+                            true,
+                            state.kdbx_passphrase.as_str(),
+                        ),
                     ]
                     .spacing(4),
                 );

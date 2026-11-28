@@ -1,6 +1,6 @@
 use iced::border::Radius;
 use iced::widget::{button, checkbox, container, progress_bar, rule, scrollable, text_input};
-use iced::{Background, Border, Color, Font, Shadow, Theme, Vector};
+use iced::{Background, Border, Color, Font, Shadow, Theme};
 
 // ============================================================================
 // EMBEDDED ASSETS (Single-File Pendrive-First Binary)
@@ -365,10 +365,6 @@ pub fn elevated_card_container(mode: ThemeMode) -> impl Fn(&Theme) -> container:
 
 pub fn modal_card_container(mode: ThemeMode) -> impl Fn(&Theme) -> container::Style {
     let p = mode.palette();
-    let shadow_alpha = match mode {
-        ThemeMode::Dark => 0.45,
-        ThemeMode::Light => 0.14,
-    };
     move |_| container::Style {
         text_color: Some(p.ink_primary()),
         background: Some(Background::Color(p.surface())),
@@ -377,11 +373,10 @@ pub fn modal_card_container(mode: ThemeMode) -> impl Fn(&Theme) -> container::St
             width: 1.0,
             radius: Radius::from(12.0),
         },
-        shadow: Shadow {
-            color: with_alpha(hex_color("#141416"), shadow_alpha),
-            offset: Vector::new(0.0, 12.0),
-            blur_radius: 32.0,
-        },
+        // Keep shadow disabled on iced_tiny_skia 0.13: Engine::draw_quad composites
+        // drop shadows with clip_mask = None, which double-darkens the modal interior
+        // on every partial-damage repaint (cursor blink, typing, Show/Hide toggle).
+        shadow: Shadow::default(),
     }
 }
 
@@ -447,11 +442,7 @@ pub fn toast_container(
             width: 1.0,
             radius: Radius::from(10.0),
         },
-        shadow: Shadow {
-            color: with_alpha(hex_color("#141416"), 0.28),
-            offset: Vector::new(0.0, 6.0),
-            blur_radius: 18.0,
-        },
+        shadow: Shadow::default(),
     }
 }
 

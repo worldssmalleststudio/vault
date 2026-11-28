@@ -14,7 +14,9 @@ use crate::theme::{
     elevated_card_container, ghost_button, hairline_rule, modal_card_container, primary_button,
     scrollable_style, secondary_button, strength_bar_style, text_input_style,
 };
-use crate::views::{error_banner, field_label, item_type_label};
+use crate::views::{
+    SECRET_INPUT_LINE_HEIGHT, error_banner, field_label, item_type_label, redraw_guarded,
+};
 
 pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     let mode = app.theme_mode;
@@ -213,25 +215,30 @@ fn login_fields<'a>(mode: ThemeMode, f: &'a ItemEditorForm) -> Element<'a, Messa
         .spacing(8),
         column![
             field_label(mode, "Password"),
-            row![
-                text_input("Enter or generate a strong password…", &f.password)
-                    .secure(!f.show_password)
-                    .font(FONT_MONO)
-                    .size(12)
-                    .padding([8, 10])
-                    .style(text_input_style(mode))
-                    .on_input(Message::EditorPasswordChanged)
-                    .width(Length::Fill),
-                button(text(if f.show_password { "Hide" } else { "Show" }).size(11))
-                    .padding([8, 10])
-                    .style(ghost_button(mode))
-                    .on_press(Message::EditorToggleShowPassword),
-                button(text("Generate").size(11).font(FONT_MEDIUM))
-                    .padding([8, 10])
-                    .style(secondary_button(mode))
-                    .on_press(Message::EditorToggleGenerator),
-            ]
-            .spacing(6),
+            redraw_guarded(
+                row![
+                    text_input("Enter or generate a strong password…", &f.password)
+                        .secure(!f.show_password)
+                        .font(FONT_MONO)
+                        .size(12)
+                        .line_height(SECRET_INPUT_LINE_HEIGHT)
+                        .padding([8, 10])
+                        .style(text_input_style(mode))
+                        .on_input(Message::EditorPasswordChanged)
+                        .width(Length::Fill),
+                    button(text(if f.show_password { "Hide" } else { "Show" }).size(11))
+                        .padding([8, 10])
+                        .style(ghost_button(mode))
+                        .on_press(Message::EditorToggleShowPassword),
+                    button(text("Generate").size(11).font(FONT_MEDIUM))
+                        .padding([8, 10])
+                        .style(secondary_button(mode))
+                        .on_press(Message::EditorToggleGenerator),
+                ]
+                .spacing(6),
+                !f.show_password,
+                &f.password,
+            ),
             progress_bar(0.0..=100.0, strength.score as f32)
                 .height(Length::Fixed(4.0))
                 .style(strength_bar_style(mode, strength.score)),
@@ -253,12 +260,17 @@ fn login_fields<'a>(mode: ThemeMode, f: &'a ItemEditorForm) -> Element<'a, Messa
                 .style(text_input_style(mode))
                 .on_input(Message::EditorUrlsChanged),
             field_label(mode, "Inline TOTP Secret or otpauth:// URI (optional)"),
-            text_input("JBSWY3DPEHPK3PXP or otpauth://totp/…", &f.login_totp_secret)
-                .font(FONT_MONO)
-                .size(12)
-                .padding([8, 10])
-                .style(text_input_style(mode))
-                .on_input(Message::EditorLoginTotpChanged),
+            redraw_guarded(
+                text_input("JBSWY3DPEHPK3PXP or otpauth://totp/…", &f.login_totp_secret)
+                    .font(FONT_MONO)
+                    .size(12)
+                    .line_height(SECRET_INPUT_LINE_HEIGHT)
+                    .padding([8, 10])
+                    .style(text_input_style(mode))
+                    .on_input(Message::EditorLoginTotpChanged),
+                false,
+                &f.login_totp_secret,
+            ),
         ]
         .spacing(5),
     );
@@ -429,12 +441,17 @@ fn authenticator_fields<'a>(mode: ThemeMode, f: &'a ItemEditorForm) -> Element<'
         ]
         .spacing(8),
         field_label(mode, "Base32 Secret or otpauth:// URI *"),
-        text_input("JBSWY3DPEHPK3PXP or otpauth://totp/…", &f.otp_secret)
-            .font(FONT_MONO)
-            .size(12)
-            .padding([8, 10])
-            .style(text_input_style(mode))
-            .on_input(Message::EditorOtpSecretChanged),
+        redraw_guarded(
+            text_input("JBSWY3DPEHPK3PXP or otpauth://totp/…", &f.otp_secret)
+                .font(FONT_MONO)
+                .size(12)
+                .line_height(SECRET_INPUT_LINE_HEIGHT)
+                .padding([8, 10])
+                .style(text_input_style(mode))
+                .on_input(Message::EditorOtpSecretChanged),
+            false,
+            &f.otp_secret,
+        ),
         row![
             button(text("TOTP (Time)").size(11))
                 .padding([5, 10])
@@ -567,12 +584,17 @@ fn secure_note_fields<'a>(mode: ThemeMode, f: &'a ItemEditorForm) -> Element<'a,
                     .style(text_input_style(mode))
                     .on_input(move |v| Message::EditorCustomFieldLabelChanged(idx, v))
                     .width(Length::FillPortion(2)),
-                text_input("Value", &cf.value)
-                    .size(12)
-                    .padding([7, 9])
-                    .style(text_input_style(mode))
-                    .on_input(move |v| Message::EditorCustomFieldValueChanged(idx, v))
-                    .width(Length::FillPortion(3)),
+                redraw_guarded(
+                    text_input("Value", &cf.value)
+                        .size(12)
+                        .line_height(SECRET_INPUT_LINE_HEIGHT)
+                        .padding([7, 9])
+                        .style(text_input_style(mode))
+                        .on_input(move |v| Message::EditorCustomFieldValueChanged(idx, v))
+                        .width(Length::FillPortion(3)),
+                    cf.sensitive,
+                    &cf.value,
+                ),
                 checkbox("Secret", cf.sensitive)
                     .size(14)
                     .text_size(11)
@@ -601,13 +623,14 @@ fn labeled_input<'a>(
 ) -> Element<'a, Message> {
     let mut ti = text_input(placeholder, val)
         .size(12)
+        .line_height(SECRET_INPUT_LINE_HEIGHT)
         .padding([8, 10])
         .style(text_input_style(mode))
         .on_input(on_input);
     if mono {
         ti = ti.font(FONT_MONO);
     }
-    column![field_label(mode, label), ti]
+    column![field_label(mode, label), redraw_guarded(ti, false, val)]
         .spacing(4)
         .width(Length::Fill)
         .into()

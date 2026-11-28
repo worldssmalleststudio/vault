@@ -4254,7 +4254,7 @@ Stripe,https://dashboard.stripe.com,billing@wss.io,,StripePass!2,Payments,,Banki
         // 5. Populated unlocked vault (Sidebar + Item List + Item Detail)
         let _ = app.update(Message::OpenNewItem(ItemType::Login));
         let _ = app.update(Message::EditorTitleChanged("GitHub".to_string()));
-        let _ = app.update(Message::EditorUsernameChanged("jagrit".to_string()));
+        let _ = app.update(Message::EditorUsernameChanged("alex".to_string()));
         let _ = app.update(Message::EditorPasswordChanged("VeryStrongPass!99".to_string()));
         let _ = app.update(Message::EditorSave);
         assert!(!app.is_empty_vault_welcome());
@@ -4271,5 +4271,475 @@ Stripe,https://dashboard.stripe.com,billing@wss.io,,StripePass!2,Payments,,Banki
         assert!(pop_stats.text_count >= 12, "Populated workspace missing text");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn ensure_embedded_fonts_loaded() {
+        use std::borrow::Cow;
+        use std::sync::Once;
+        static LOAD_ONCE: Once = Once::new();
+        LOAD_ONCE.call_once(|| {
+            let mut fs = iced::advanced::graphics::text::font_system()
+                .write()
+                .expect("write font_system");
+            fs.load_font(Cow::Borrowed(crate::theme::INTER_REGULAR_BYTES));
+            fs.load_font(Cow::Borrowed(crate::theme::INTER_MEDIUM_BYTES));
+            fs.load_font(Cow::Borrowed(crate::theme::INTER_SEMIBOLD_BYTES));
+            fs.load_font(Cow::Borrowed(crate::theme::MONO_REGULAR_BYTES));
+        });
+    }
+
+    /// Deterministic software-compositor harness mirroring `iced_tiny_skia::window::compositor::present`.
+    struct IncrementalSkiaHarness {
+        renderer: iced::Renderer,
+        pixmap: tiny_skia::Pixmap,
+        clip_mask: tiny_skia::Mask,
+        viewport: iced::advanced::graphics::Viewport,
+        last_layers: Option<Vec<iced_tiny_skia::Layer>>,
+        last_bg: Option<iced::Color>,
+        tree: Option<iced::advanced::widget::Tree>,
+    }
+
+    impl IncrementalSkiaHarness {
+        fn new(width: u32, height: u32, scale_factor: f64) -> Self {
+            ensure_embedded_fonts_loaded();
+            let physical = iced::Size::new(width, height);
+            let viewport =
+                iced::advanced::graphics::Viewport::with_physical_size(physical, scale_factor);
+            Self {
+                renderer: iced::Renderer::new(crate::theme::FONT_SANS, iced::Pixels(16.0)),
+                pixmap: tiny_skia::Pixmap::new(width, height).expect("pixmap"),
+                clip_mask: tiny_skia::Mask::new(width, height).expect("mask"),
+                viewport,
+                last_layers: None,
+                last_bg: None,
+                tree: None,
+            }
+        }
+
+        fn render_element<'a, M>(
+            &mut self,
+            element: iced::Element<'a, M>,
+            theme: &Theme,
+            text_color: iced::Color,
+            bg: iced::Color,
+            cursor: iced::mouse::Cursor,
+        ) -> Vec<iced::Rectangle> {
+            use iced::advanced::Renderer as _;
+            use iced::advanced::graphics::damage;
+            use iced::advanced::layout::Limits;
+            use iced::advanced::renderer as adv_renderer;
+            use iced::advanced::widget::Tree;
+
+            let logical_size = self.viewport.logical_size();
+            let viewport_rect = iced::Rectangle::with_size(logical_size);
+
+            let tree = match self.tree.as_mut() {
+                Some(t) => {
+                    t.diff(element.as_widget());
+                    t
+                }
+                None => self.tree.insert(Tree::new(element.as_widget())),
+            };
+
+            let node = element.as_widget().layout(
+                tree,
+                &self.renderer,
+                &Limits::new(iced::Size::ZERO, logical_size),
+            );
+            let layout = iced::advanced::Layout::new(&node);
+
+            self.renderer.clear();
+            element.as_widget().draw(
+                tree,
+                &mut self.renderer,
+                theme,
+                &adv_renderer::Style { text_color },
+                layout,
+                cursor,
+                &viewport_rect,
+            );
+
+            let current_layers = self.renderer.layers().to_vec();
+            let raw_damage = self
+                .last_layers
+                .as_ref()
+                .and_then(|prev| {
+                    (self.last_bg == Some(bg)).then(|| {
+                        damage::diff(
+                            prev,
+                            &current_layers,
+                            |layer| vec![layer.bounds],
+                            iced_tiny_skia::Layer::damage,
+                        )
+                    })
+                })
+                .unwrap_or_else(|| vec![viewport_rect]);
+
+            self.last_layers = Some(current_layers);
+            self.last_bg = Some(bg);
+
+            if raw_damage.is_empty() {
+                return Vec::new();
+            }
+
+            let grouped = damage::group(raw_damage, viewport_rect);
+            let mut pixels = self.pixmap.as_mut();
+            self.renderer.draw(
+                &mut pixels,
+                &mut self.clip_mask,
+                &self.viewport,
+                &grouped,
+                bg,
+                &[] as &[&str],
+            );
+            grouped
+        }
+
+        fn render_frame(&mut self, app: &WssVaultApp, cursor: iced::mouse::Cursor) -> Vec<iced::Rectangle> {
+            let theme = app.theme();
+            let p = app.theme_mode.palette();
+            self.render_element(app.view(), &theme, p.ink_primary(), p.canvas(), cursor)
+        }
+
+        fn render_fresh_element<'a, M>(
+            element: iced::Element<'a, M>,
+            theme: &Theme,
+            text_color: iced::Color,
+            bg: iced::Color,
+            width: u32,
+            height: u32,
+            scale_factor: f64,
+            cursor: iced::mouse::Cursor,
+        ) -> Vec<u8> {
+            let mut fresh = Self::new(width, height, scale_factor);
+            let _ = fresh.render_element(element, theme, text_color, bg, cursor);
+            fresh.pixmap.data().to_vec()
+        }
+
+        fn render_fresh_full_frame(
+            app: &WssVaultApp,
+            width: u32,
+            height: u32,
+            scale_factor: f64,
+            cursor: iced::mouse::Cursor,
+        ) -> Vec<u8> {
+            let mut fresh = Self::new(width, height, scale_factor);
+            let _ = fresh.render_frame(app, cursor);
+            fresh.pixmap.data().to_vec()
+        }
+
+        fn pixel_diffs(&self, reference_rgba: &[u8]) -> (usize, Option<(u32, u32, u32, u32)>) {
+            let actual = self.pixmap.data();
+            assert_eq!(actual.len(), reference_rgba.len());
+            let w = self.pixmap.width();
+            let mut count = 0usize;
+            let mut min_x = u32::MAX;
+            let mut min_y = u32::MAX;
+            let mut max_x = 0u32;
+            let mut max_y = 0u32;
+            for (idx, (a, b)) in actual.chunks_exact(4).zip(reference_rgba.chunks_exact(4)).enumerate() {
+                if a != b {
+                    count += 1;
+                    let x = (idx as u32) % w;
+                    let y = (idx as u32) / w;
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x);
+                    max_y = max_y.max(y);
+                }
+            }
+            if count == 0 {
+                (0, None)
+            } else {
+                (count, Some((min_x, min_y, max_x, max_y)))
+            }
+        }
+    }
+
+    #[test]
+    fn test_password_descender_incremental_damage_redraw() {
+        let dir = std::env::temp_dir().join(format!("wss-descender-reg-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let vault_path = dir.join("descender.wssvault");
+
+        let (mut app, _cmd) = WssVaultApp::new();
+        app.lock_form = LockFormState::initial_with(
+            &AppPreferences::default(),
+            None,
+            vault_path.clone(),
+            Vec::new(),
+        );
+
+        let descender_secret = "jjjgggpppyyy";
+        let (w, h, scale) = (1000u32, 700u32, 1.0f64);
+        let no_hover = iced::mouse::Cursor::Unavailable;
+
+        let assert_zero_diff = |label: &str, harness: &IncrementalSkiaHarness, ref_px: &[u8], dmg: &[iced::Rectangle]| {
+            let (diff, bbox) = harness.pixel_diffs(ref_px);
+            assert_eq!(
+                diff, 0,
+                "{label}: {diff} pixel diffs in {bbox:?} (damage={dmg:?})"
+            );
+        };
+
+        // 1. LockTab::Unlock (Dark & Light) — Show->Hide->Show AND fresh Hide->Show without hover
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            app.theme_mode = mode;
+            app.lock_form.tab = LockTab::Unlock;
+            app.lock_form.passphrase = descender_secret.to_string();
+
+            // Sequence A: Show -> Hide -> Show
+            app.lock_form.show_passphrase = true;
+            let mut harness = IncrementalSkiaHarness::new(w, h, scale);
+            let _ = harness.render_frame(&app, no_hover);
+
+            app.lock_form.show_passphrase = false;
+            let dmg_hide = harness.render_frame(&app, no_hover);
+            let ref_hide = IncrementalSkiaHarness::render_fresh_full_frame(&app, w, h, scale, no_hover);
+            assert_zero_diff(&format!("LockTab::Unlock({mode:?}) Show->Hide"), &harness, &ref_hide, &dmg_hide);
+
+            app.lock_form.show_passphrase = true;
+            let dmg_show = harness.render_frame(&app, no_hover);
+            let ref_show = IncrementalSkiaHarness::render_fresh_full_frame(&app, w, h, scale, no_hover);
+            assert_zero_diff(&format!("LockTab::Unlock({mode:?}) Hide->Show"), &harness, &ref_show, &dmg_show);
+
+            // Sequence B: Fresh Hidden -> Show (no prior descenders painted)
+            app.lock_form.show_passphrase = false;
+            let mut fresh_hidden = IncrementalSkiaHarness::new(w, h, scale);
+            let _ = fresh_hidden.render_frame(&app, no_hover);
+            app.lock_form.show_passphrase = true;
+            let dmg_reveal = fresh_hidden.render_frame(&app, no_hover);
+            assert_zero_diff(&format!("LockTab::Unlock({mode:?}) FreshHide->Show"), &fresh_hidden, &ref_show, &dmg_reveal);
+        }
+
+        // 2. LockTab::Create (Master Passphrase + Confirm Passphrase, Dark & Light)
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            app.theme_mode = mode;
+            app.lock_form.tab = LockTab::Create;
+            app.lock_form.passphrase = descender_secret.to_string();
+            app.lock_form.confirm_passphrase = descender_secret.to_string();
+
+            app.lock_form.show_passphrase = true;
+            let mut harness = IncrementalSkiaHarness::new(w, h, scale);
+            let _ = harness.render_frame(&app, no_hover);
+
+            app.lock_form.show_passphrase = false;
+            let dmg_hide = harness.render_frame(&app, no_hover);
+            let ref_hide = IncrementalSkiaHarness::render_fresh_full_frame(&app, w, h, scale, no_hover);
+            assert_zero_diff(&format!("LockTab::Create({mode:?}) Show->Hide"), &harness, &ref_hide, &dmg_hide);
+
+            app.lock_form.show_passphrase = true;
+            let dmg_show = harness.render_frame(&app, no_hover);
+            let ref_show = IncrementalSkiaHarness::render_fresh_full_frame(&app, w, h, scale, no_hover);
+            assert_zero_diff(&format!("LockTab::Create({mode:?}) Hide->Show"), &harness, &ref_show, &dmg_show);
+
+            // Fresh Hidden -> Show proves Confirm Passphrase descenders are never clipped
+            app.lock_form.show_passphrase = false;
+            let mut fresh_hidden = IncrementalSkiaHarness::new(w, h, scale);
+            let _ = fresh_hidden.render_frame(&app, no_hover);
+            app.lock_form.show_passphrase = true;
+            let dmg_reveal = fresh_hidden.render_frame(&app, no_hover);
+            assert_zero_diff(&format!("LockTab::Create({mode:?}) FreshHide->Show"), &fresh_hidden, &ref_show, &dmg_reveal);
+        }
+
+        // 3. LockTab::RestoreCloud
+        app.theme_mode = ThemeMode::Dark;
+        app.lock_form.tab = LockTab::RestoreCloud;
+        app.lock_form.passphrase = descender_secret.to_string();
+        app.lock_form.show_passphrase = true;
+        {
+            let mut harness = IncrementalSkiaHarness::new(w, h, scale);
+            let _ = harness.render_frame(&app, no_hover);
+
+            app.lock_form.show_passphrase = false;
+            let dmg_hide = harness.render_frame(&app, no_hover);
+            let ref_hide = IncrementalSkiaHarness::render_fresh_full_frame(&app, w, h, scale, no_hover);
+            assert_zero_diff("LockTab::RestoreCloud Show->Hide", &harness, &ref_hide, &dmg_hide);
+
+            app.lock_form.show_passphrase = true;
+            let dmg_show = harness.render_frame(&app, no_hover);
+            let ref_show = IncrementalSkiaHarness::render_fresh_full_frame(&app, w, h, scale, no_hover);
+            assert_zero_diff("LockTab::RestoreCloud Hide->Show", &harness, &ref_show, &dmg_show);
+        }
+
+        // 4. Item Editor Password (FONT_MONO) — Show->Hide->Show AND fresh Hide->Show
+        let snap = app
+            .vault
+            .create_vault_file_with_kdf(&vault_path, "CorrectHorseBattery99!", test_kdf())
+            .unwrap();
+        let _ = app.update(Message::VaultOpened(Ok(snap)));
+        let _ = app.update(Message::DismissToast);
+        let _ = app.update(Message::OpenNewItem(ItemType::Login));
+        let _ = app.update(Message::EditorTitleChanged("Test".to_string()));
+        let _ = app.update(Message::EditorPasswordChanged(descender_secret.to_string()));
+        if let Some(ref mut f) = app.editor_form {
+            f.show_password = true;
+        }
+        {
+            let mut harness = IncrementalSkiaHarness::new(w, h, scale);
+            let _ = harness.render_frame(&app, no_hover);
+
+            let _ = app.update(Message::EditorToggleShowPassword);
+            let dmg_hide = harness.render_frame(&app, no_hover);
+            let ref_hide = IncrementalSkiaHarness::render_fresh_full_frame(&app, w, h, scale, no_hover);
+            assert_zero_diff("ItemEditor Show->Hide", &harness, &ref_hide, &dmg_hide);
+
+            let _ = app.update(Message::EditorToggleShowPassword);
+            let dmg_show = harness.render_frame(&app, no_hover);
+            let ref_show = IncrementalSkiaHarness::render_fresh_full_frame(&app, w, h, scale, no_hover);
+            assert_zero_diff("ItemEditor Hide->Show", &harness, &ref_show, &dmg_show);
+
+            if let Some(ref mut f) = app.editor_form {
+                f.show_password = false;
+            }
+            let mut fresh_hidden = IncrementalSkiaHarness::new(w, h, scale);
+            let _ = fresh_hidden.render_frame(&app, no_hover);
+            let _ = app.update(Message::EditorToggleShowPassword);
+            let dmg_reveal = fresh_hidden.render_frame(&app, no_hover);
+            assert_zero_diff("ItemEditor FreshHide->Show", &fresh_hidden, &ref_show, &dmg_reveal);
+        }
+
+        // 5. Item Detail copyable_field_row Password (FONT_MONO) — Show->Hide->Show AND fresh Hide->Show
+        let _ = app.update(Message::EditorSave);
+        let _ = app.update(Message::DismissToast);
+        let _ = app.update(Message::ToggleRevealField("password".to_string()));
+        {
+            let mut harness = IncrementalSkiaHarness::new(w, h, scale);
+            let _ = harness.render_frame(&app, no_hover);
+
+            let _ = app.update(Message::ToggleRevealField("password".to_string()));
+            let dmg_hide = harness.render_frame(&app, no_hover);
+            let ref_hide = IncrementalSkiaHarness::render_fresh_full_frame(&app, w, h, scale, no_hover);
+            assert_zero_diff("ItemDetail Show->Hide", &harness, &ref_hide, &dmg_hide);
+
+            let _ = app.update(Message::ToggleRevealField("password".to_string()));
+            let dmg_show = harness.render_frame(&app, no_hover);
+            let ref_show = IncrementalSkiaHarness::render_fresh_full_frame(&app, w, h, scale, no_hover);
+            assert_zero_diff("ItemDetail Hide->Show", &harness, &ref_show, &dmg_show);
+
+            let _ = app.update(Message::ToggleRevealField("password".to_string()));
+            let mut fresh_hidden = IncrementalSkiaHarness::new(w, h, scale);
+            let _ = fresh_hidden.render_frame(&app, no_hover);
+            let _ = app.update(Message::ToggleRevealField("password".to_string()));
+            let dmg_reveal = fresh_hidden.render_frame(&app, no_hover);
+            assert_zero_diff("ItemDetail FreshHide->Show", &fresh_hidden, &ref_show, &dmg_reveal);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Proves:
+    /// (a) A bare, unguarded Iced 0.13 `text_input` DOES reproduce both Show->Hide stale descender
+    ///     ghosting and Hide->Show clipped/invisible descenders under `iced_tiny_skia` incremental
+    ///     damage (confirming our harness catches the real upstream bug), and
+    /// (b) `views::redraw_guarded` + `SECRET_INPUT_LINE_HEIGHT` produces 0 pixel diffs across
+    ///     both `FONT_SANS` and `FONT_MONO`, Dark and Light themes, and 1.0x / 1.5x / 2.0x HiDPI
+    ///     scales without relying on any adjacent button layout shift or hover.
+    #[test]
+    fn test_standalone_guarded_text_input_descenders_hidpi_and_fonts() {
+        use iced::widget::{container, text_input};
+        use crate::theme::{FONT_MONO, FONT_SANS, card_container, text_input_style};
+        use crate::views::{SECRET_INPUT_LINE_HEIGHT, redraw_guarded};
+
+        let secret = "jjjgggpppyyy";
+        let no_hover = iced::mouse::Cursor::Unavailable;
+
+        let build_input = |mode: ThemeMode, font: iced::Font, val: &'static str, secure: bool, guarded: bool| -> Element<'static, Message> {
+            let mut ti = text_input("Password", val)
+                .secure(secure)
+                .font(font)
+                .size(13)
+                .padding([11, 12])
+                .style(text_input_style(mode))
+                .on_input(Message::LockPassphraseChanged)
+                .width(Length::Fill);
+            if guarded {
+                ti = ti.line_height(SECRET_INPUT_LINE_HEIGHT);
+            }
+            let inner: Element<'static, Message> = if guarded {
+                redraw_guarded(ti, secure, val)
+            } else {
+                ti.into()
+            };
+            container(inner)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(40)
+                .style(card_container(mode))
+                .into()
+        };
+
+        // Part A: Sanity-check that unguarded Iced 0.13 `text_input` DOES exhibit both bugs.
+        {
+            let mode = ThemeMode::Dark;
+            let theme = mode.iced_theme();
+            let p = mode.palette();
+            let (w, h, scale) = (440u32, 160u32, 1.0f64);
+
+            // Show -> Hide leaves stale descender ghost pixels
+            let mut h1 = IncrementalSkiaHarness::new(w, h, scale);
+            let _ = h1.render_element(build_input(mode, FONT_SANS, secret, false, false), &theme, p.ink_primary(), p.canvas(), no_hover);
+            let _ = h1.render_element(build_input(mode, FONT_SANS, secret, true, false), &theme, p.ink_primary(), p.canvas(), no_hover);
+            let ref_hidden = IncrementalSkiaHarness::render_fresh_element(build_input(mode, FONT_SANS, secret, true, false), &theme, p.ink_primary(), p.canvas(), w, h, scale, no_hover);
+            let (ghost_diffs, _) = h1.pixel_diffs(&ref_hidden);
+            assert!(
+                ghost_diffs > 0,
+                "Expected bare unguarded Iced 0.13 text_input to reproduce Show->Hide ghost descenders"
+            );
+
+            // Fresh Hide -> Show clips descenders off
+            let mut h2 = IncrementalSkiaHarness::new(w, h, scale);
+            let _ = h2.render_element(build_input(mode, FONT_SANS, secret, true, false), &theme, p.ink_primary(), p.canvas(), no_hover);
+            let _ = h2.render_element(build_input(mode, FONT_SANS, secret, false, false), &theme, p.ink_primary(), p.canvas(), no_hover);
+            let ref_shown = IncrementalSkiaHarness::render_fresh_element(build_input(mode, FONT_SANS, secret, false, false), &theme, p.ink_primary(), p.canvas(), w, h, scale, no_hover);
+            let (clip_diffs, _) = h2.pixel_diffs(&ref_shown);
+            assert!(
+                clip_diffs > 0,
+                "Expected bare unguarded Iced 0.13 text_input to reproduce Hide->Show clipped descenders"
+            );
+        }
+
+        // Part B: Guarded input produces 0 pixel diffs across fonts, themes, and HiDPI scales.
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let theme = mode.iced_theme();
+            let p = mode.palette();
+            for font in [FONT_SANS, FONT_MONO] {
+                for scale in [1.0f64, 1.5f64, 2.0f64] {
+                    let w = (440.0 * scale) as u32;
+                    let h = (160.0 * scale) as u32;
+
+                    // Sequence 1: Show -> Hide -> Show
+                    let mut h_seq = IncrementalSkiaHarness::new(w, h, scale);
+                    let _ = h_seq.render_element(build_input(mode, font, secret, false, true), &theme, p.ink_primary(), p.canvas(), no_hover);
+
+                    let _ = h_seq.render_element(build_input(mode, font, secret, true, true), &theme, p.ink_primary(), p.canvas(), no_hover);
+                    let ref_hidden = IncrementalSkiaHarness::render_fresh_element(build_input(mode, font, secret, true, true), &theme, p.ink_primary(), p.canvas(), w, h, scale, no_hover);
+                    let (d1, b1) = h_seq.pixel_diffs(&ref_hidden);
+                    assert_eq!(d1, 0, "Guarded Show->Hide ({mode:?}, {font:?}, {scale}x) diff={d1} bbox={b1:?}");
+
+                    let _ = h_seq.render_element(build_input(mode, font, secret, false, true), &theme, p.ink_primary(), p.canvas(), no_hover);
+                    let ref_shown = IncrementalSkiaHarness::render_fresh_element(build_input(mode, font, secret, false, true), &theme, p.ink_primary(), p.canvas(), w, h, scale, no_hover);
+                    let (d2, b2) = h_seq.pixel_diffs(&ref_shown);
+                    assert_eq!(d2, 0, "Guarded Hide->Show ({mode:?}, {font:?}, {scale}x) diff={d2} bbox={b2:?}");
+
+                    // Sequence 2: Fresh Hide -> Show
+                    let mut h_rev = IncrementalSkiaHarness::new(w, h, scale);
+                    let _ = h_rev.render_element(build_input(mode, font, secret, true, true), &theme, p.ink_primary(), p.canvas(), no_hover);
+                    let _ = h_rev.render_element(build_input(mode, font, secret, false, true), &theme, p.ink_primary(), p.canvas(), no_hover);
+                    let (d3, b3) = h_rev.pixel_diffs(&ref_shown);
+                    assert_eq!(d3, 0, "Guarded FreshHide->Show ({mode:?}, {font:?}, {scale}x) diff={d3} bbox={b3:?}");
+
+                    // Sequence 3: Programmatic value swap ("jjjgggpppyyy" -> "aaaaaaaaaaaa" -> "jjjgggpppyyy")
+                    let _ = h_rev.render_element(build_input(mode, font, "aaaaaaaaaaaa", false, true), &theme, p.ink_primary(), p.canvas(), no_hover);
+                    let ref_aaa = IncrementalSkiaHarness::render_fresh_element(build_input(mode, font, "aaaaaaaaaaaa", false, true), &theme, p.ink_primary(), p.canvas(), w, h, scale, no_hover);
+                    let (d4, b4) = h_rev.pixel_diffs(&ref_aaa);
+                    assert_eq!(d4, 0, "Guarded ValueSwap->aaa ({mode:?}, {font:?}, {scale}x) diff={d4} bbox={b4:?}");
+
+                    let _ = h_rev.render_element(build_input(mode, font, secret, false, true), &theme, p.ink_primary(), p.canvas(), no_hover);
+                    let (d5, b5) = h_rev.pixel_diffs(&ref_shown);
+                    assert_eq!(d5, 0, "Guarded ValueSwap->descenders ({mode:?}, {font:?}, {scale}x) diff={d5} bbox={b5:?}");
+                }
+            }
+        }
     }
 }

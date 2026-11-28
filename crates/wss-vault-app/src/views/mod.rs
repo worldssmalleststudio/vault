@@ -10,8 +10,12 @@ pub mod lock_screen;
 pub mod settings;
 pub mod sidebar;
 
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::renderer::{self as adv_renderer, Quad};
+use iced::advanced::widget::{Operation, Tree, Widget};
+use iced::advanced::{Clipboard, Shell, mouse, overlay};
 use iced::widget::{Space, button, column, container, row, svg, text};
-use iced::{Alignment, Element, Length};
+use iced::{Alignment, Background, Border, Color, Element, Event, Length, Rectangle, Shadow, Size, Theme, Vector};
 
 use wss_vault_core::vault::models::ItemType;
 
@@ -20,6 +24,181 @@ use crate::theme::{
     BRAND_M2_SVG_BYTES, FONT_MEDIUM, FONT_MONO, FONT_SEMIBOLD, ThemeMode, ToastTone,
     badge_container, ghost_button, secondary_button, toast_container, with_alpha,
 };
+
+/// Generous single-line height for password/secret inputs so descenders (`j`, `g`, `p`, `q`, `y`)
+/// stay strictly within `text_bounds` even when text selection clips to a sub-layer.
+pub const SECRET_INPUT_LINE_HEIGHT: iced::widget::text::LineHeight =
+    iced::widget::text::LineHeight::Relative(1.4);
+
+/// Deterministic 2D sentinel offset derived from `(is_secure, value)`.
+/// Bit 0 of `x` is strictly `is_secure`, guaranteeing a non-colliding change on every
+/// Show <-> Hide toggle regardless of the secret's content.
+fn redraw_fingerprint(is_secure: bool, value: &str) -> (f32, f32) {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    hash ^= is_secure as u64;
+    hash = hash.wrapping_mul(0x100000001b3);
+    for &b in value.as_bytes() {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    let tag_x = (((hash & 0x7FFF) << 1) | (is_secure as u64)) as u16;
+    let tag_y = ((hash >> 15) & 0xFFFF) as u16;
+    (f32::from(tag_x), f32::from(tag_y))
+}
+
+/// Zero-visual-impact redraw guard for Iced 0.13 + `iced_tiny_skia`.
+///
+/// In Iced 0.13 (`iced_graphics::Text::visible_bounds`), vertically centered paragraphs
+/// (used by `text_input`) intersect `Rectangle::new(position, min_bounds)` with `clip_bounds`
+/// *before* applying the `-height / 2` vertical centering offset. That shrinks the text damage
+/// rectangle to only the middle 50% `[Y + H/4, Y + 3H/4]`, leaving the bottom 25% descender
+/// band (`j`, `g`, `p`, `q`, `y`) outside both `damage` and `clip_mask` whenever the input's
+/// background `Quad` is unchanged (e.g. toggling Show/Hide without hovering).
+///
+/// Wrapping an input (or secret row) in `RedrawGuarded` delegates layout, state, and events
+/// 1:1 while emitting a fully transparent, borderless, shadowless sentinel `Quad` whose inert
+/// `shadow.offset` encodes `(is_secure, value)`. When either changes, `iced_tiny_skia::Layer::damage`
+/// detects `quad_a != quad_b` and cleanly damages the full `bounds.expand(1.0)` box.
+struct RedrawGuarded<'a, M> {
+    content: Element<'a, M>,
+    fingerprint: (f32, f32),
+}
+
+impl<'a, M> Widget<M, Theme, iced::Renderer> for RedrawGuarded<'a, M> {
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        self.content.as_widget().tag()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        self.content.as_widget().state()
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        self.content.as_widget().children()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        self.content.as_widget().diff(tree);
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(
+        &self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content.as_widget().layout(tree, renderer, limits)
+    }
+
+    fn operate(
+        &self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget()
+            .operate(tree, layout, renderer, operation);
+    }
+
+    fn on_event(
+        &mut self,
+        tree: &mut Tree,
+        event: Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) -> iced::event::Status {
+        self.content.as_widget_mut().on_event(
+            tree, event, layout, cursor, renderer, clipboard, shell, viewport,
+        )
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.content
+            .as_widget()
+            .mouse_interaction(tree, layout, cursor, viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &Theme,
+        style: &adv_renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        use iced::advanced::Renderer as _;
+
+        let bounds = layout.bounds();
+        if bounds.width.is_normal()
+            && bounds.height.is_normal()
+            && bounds.width > 0.0
+            && bounds.height > 0.0
+        {
+            renderer.fill_quad(
+                Quad {
+                    bounds,
+                    border: Border::default(),
+                    shadow: Shadow {
+                        color: Color::TRANSPARENT,
+                        offset: Vector::new(self.fingerprint.0, self.fingerprint.1),
+                        blur_radius: 0.0,
+                    },
+                },
+                Background::Color(Color::TRANSPARENT),
+            );
+        }
+
+        self.content
+            .as_widget()
+            .draw(tree, renderer, theme, style, layout, cursor, viewport);
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, M, Theme, iced::Renderer>> {
+        self.content
+            .as_widget_mut()
+            .overlay(tree, layout, renderer, translation)
+    }
+}
+
+pub fn redraw_guarded<'a, M: 'a>(
+    content: impl Into<Element<'a, M>>,
+    is_secure: bool,
+    value: &str,
+) -> Element<'a, M> {
+    Element::new(RedrawGuarded {
+        content: content.into(),
+        fingerprint: redraw_fingerprint(is_secure, value),
+    })
+}
 
 pub fn brand_svg<'a>(size: f32) -> Element<'a, Message> {
     let handle = svg::Handle::from_memory(BRAND_M2_SVG_BYTES);
@@ -174,7 +353,7 @@ pub fn copyable_field_row<'a>(
             }),
     );
 
-    row![
+    let field_row = row![
         column![field_label(mode, label), val_text]
             .spacing(3)
             .width(Length::Fill),
@@ -182,8 +361,13 @@ pub fn copyable_field_row<'a>(
     ]
     .spacing(12)
     .align_y(Alignment::Center)
-    .width(Length::Fill)
-    .into()
+    .width(Length::Fill);
+
+    if secret_key.is_some() {
+        redraw_guarded(field_row, !revealed, value)
+    } else {
+        field_row.into()
+    }
 }
 
 pub fn toast_overlay<'a>(mode: ThemeMode, toast: &'a ToastState) -> Element<'a, Message> {

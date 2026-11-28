@@ -16,7 +16,9 @@ use crate::theme::{
     primary_button, scrollable_style, secondary_button, strength_bar_style, text_input_style,
     with_alpha,
 };
-use crate::views::{brand_svg, error_banner, field_label};
+use crate::views::{
+    SECRET_INPUT_LINE_HEIGHT, brand_svg, error_banner, field_label, redraw_guarded,
+};
 
 pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     let mode = app.theme_mode;
@@ -130,16 +132,19 @@ fn view_create(app: &WssVaultApp) -> Element<'_, Message> {
     form = form.push(pass_col);
 
     // Input 2: Confirm passphrase
-    form = form.push(
+    form = form.push(redraw_guarded(
         text_input("Confirm passphrase", &f.confirm_passphrase)
             .secure(!f.show_passphrase)
             .size(13)
+            .line_height(SECRET_INPUT_LINE_HEIGHT)
             .padding([11, 12])
             .style(text_input_style(mode))
             .on_input(Message::LockConfirmPassphraseChanged)
             .on_submit(Message::LockSubmit)
             .width(Length::Fill),
-    );
+        !f.show_passphrase,
+        &f.confirm_passphrase,
+    ));
 
     // Progressive disclosure: save location hidden until "Change" is clicked
     let save_summary = if f.portable_info.is_some() {
@@ -516,14 +521,19 @@ fn passphrase_input_row<'a>(
     on_submit: Message,
 ) -> Element<'a, Message> {
     row![
-        text_input(placeholder, value)
-            .secure(!show)
-            .size(13)
-            .padding([11, 12])
-            .style(text_input_style(mode))
-            .on_input(on_input)
-            .on_submit(on_submit)
-            .width(Length::Fill),
+        redraw_guarded(
+            text_input(placeholder, value)
+                .secure(!show)
+                .size(13)
+                .line_height(SECRET_INPUT_LINE_HEIGHT)
+                .padding([11, 12])
+                .style(text_input_style(mode))
+                .on_input(on_input)
+                .on_submit(on_submit)
+                .width(Length::Fill),
+            !show,
+            value,
+        ),
         button(
             text(if show { "Hide" } else { "Show" })
                 .size(12)
@@ -738,13 +748,18 @@ fn restore_provider_section(app: &WssVaultApp) -> Element<'_, Message> {
                         .style(text_input_style(mode))
                         .on_input(Message::RestoreS3AccessKeyChanged)
                         .width(Length::Fill),
-                    text_input("Secret Access Key", &f.restore_s3_secret_key)
-                        .secure(true)
-                        .size(12)
-                        .padding([8, 10])
-                        .style(text_input_style(mode))
-                        .on_input(Message::RestoreS3SecretKeyChanged)
-                        .width(Length::Fill),
+                    redraw_guarded(
+                        text_input("Secret Access Key", &f.restore_s3_secret_key)
+                            .secure(true)
+                            .size(12)
+                            .line_height(SECRET_INPUT_LINE_HEIGHT)
+                            .padding([8, 10])
+                            .style(text_input_style(mode))
+                            .on_input(Message::RestoreS3SecretKeyChanged)
+                            .width(Length::Fill),
+                        true,
+                        &f.restore_s3_secret_key,
+                    ),
                 ]
                 .spacing(6),
             );
@@ -816,25 +831,33 @@ fn restore_provider_section(app: &WssVaultApp) -> Element<'_, Message> {
                             .style(text_input_style(mode))
                             .on_input(Message::RestoreWebDavUserChanged)
                             .width(Length::Fill),
-                        text_input("App Password", &f.restore_webdav_pass)
-                            .secure(true)
-                            .size(12)
-                            .padding([8, 10])
-                            .style(text_input_style(mode))
-                            .on_input(Message::RestoreWebDavPassChanged)
-                            .width(Length::Fill),
+                        redraw_guarded(
+                            text_input("App Password", &f.restore_webdav_pass)
+                                .secure(true)
+                                .size(12)
+                                .line_height(SECRET_INPUT_LINE_HEIGHT)
+                                .padding([8, 10])
+                                .style(text_input_style(mode))
+                                .on_input(Message::RestoreWebDavPassChanged)
+                                .width(Length::Fill),
+                            true,
+                            &f.restore_webdav_pass,
+                        ),
                     ]
                     .spacing(6),
                 );
             } else {
-                section = section.push(
+                section = section.push(redraw_guarded(
                     text_input("Bearer Access Token", &f.restore_webdav_pass)
                         .secure(true)
                         .size(12)
+                        .line_height(SECRET_INPUT_LINE_HEIGHT)
                         .padding([8, 10])
                         .style(text_input_style(mode))
                         .on_input(Message::RestoreWebDavPassChanged),
-                );
+                    true,
+                    &f.restore_webdav_pass,
+                ));
             }
         }
     }

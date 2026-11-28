@@ -9,7 +9,10 @@ use crate::theme::{
     hairline_rule, modal_card_container, primary_button, scrollable_style, secondary_button,
     text_input_style,
 };
-use crate::views::{error_banner, field_label, ok_banner, section_heading};
+use crate::views::{
+    SECRET_INPUT_LINE_HEIGHT, error_banner, field_label, ok_banner, redraw_guarded,
+    section_heading,
+};
 
 pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     let mode = app.theme_mode;
@@ -71,15 +74,20 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
                     .on_press(Message::ExportPickWssDest),
             ]
             .spacing(8),
-            text_input(
-                "Optional separate export passphrase (leave blank to use current master key)",
-                &f.export_wss_passphrase
-            )
-            .secure(true)
-            .size(12)
-            .padding([8, 10])
-            .style(text_input_style(mode))
-            .on_input(Message::ExportWssPassphraseChanged),
+            redraw_guarded(
+                text_input(
+                    "Optional separate export passphrase (leave blank to use current master key)",
+                    &f.export_wss_passphrase
+                )
+                .secure(true)
+                .size(12)
+                .line_height(SECRET_INPUT_LINE_HEIGHT)
+                .padding([8, 10])
+                .style(text_input_style(mode))
+                .on_input(Message::ExportWssPassphraseChanged),
+                true,
+                &f.export_wss_passphrase,
+            ),
             button(text("Export .wssvault").size(12).font(FONT_SEMIBOLD))
                 .padding([8, 14])
                 .style(primary_button(mode))
@@ -108,12 +116,17 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
                     .on_press(Message::ExportPickKdbxDest),
             ]
             .spacing(8),
-            text_input("Passphrase for .kdbx file (required)", &f.export_kdbx_passphrase)
-                .secure(true)
-                .size(12)
-                .padding([8, 10])
-                .style(text_input_style(mode))
-                .on_input(Message::ExportKdbxPassphraseChanged),
+            redraw_guarded(
+                text_input("Passphrase for .kdbx file (required)", &f.export_kdbx_passphrase)
+                    .secure(true)
+                    .size(12)
+                    .line_height(SECRET_INPUT_LINE_HEIGHT)
+                    .padding([8, 10])
+                    .style(text_input_style(mode))
+                    .on_input(Message::ExportKdbxPassphraseChanged),
+                true,
+                &f.export_kdbx_passphrase,
+            ),
             button(text("Export KeePass .kdbx").size(12).font(FONT_MEDIUM))
                 .padding([8, 14])
                 .style(secondary_button(mode))
@@ -142,12 +155,17 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
                     .on_press(Message::ImportPickWssSource),
             ]
             .spacing(8),
-            text_input("Passphrase of imported vault", &f.import_wss_passphrase)
-                .secure(true)
-                .size(12)
-                .padding([8, 10])
-                .style(text_input_style(mode))
-                .on_input(Message::ImportWssPassphraseChanged),
+            redraw_guarded(
+                text_input("Passphrase of imported vault", &f.import_wss_passphrase)
+                    .secure(true)
+                    .size(12)
+                    .line_height(SECRET_INPUT_LINE_HEIGHT)
+                    .padding([8, 10])
+                    .style(text_input_style(mode))
+                    .on_input(Message::ImportWssPassphraseChanged),
+                true,
+                &f.import_wss_passphrase,
+            ),
             button(text("Import & Merge").size(12).font(FONT_MEDIUM))
                 .padding([8, 14])
                 .style(secondary_button(mode))
