@@ -10,7 +10,7 @@ use crate::theme::{
     elevated_card_container, ghost_button, hairline_rule, hex_color, nav_item_button,
     primary_button, scrollable_style, secondary_button, sidebar_container, text_input_style,
 };
-use crate::views::{brand_svg, format_relative_sync_time, section_heading};
+use crate::views::{brand_svg, clipped_input, format_relative_sync_time, section_heading};
 
 pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     let mode = app.theme_mode;
@@ -128,12 +128,15 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         vaults_col = vaults_col.push(
             container(
                 column![
-                    text_input("Vault name…", &app.new_sub_vault_name)
-                        .size(12)
-                        .padding([6, 8])
-                        .style(text_input_style(mode))
-                        .on_input(Message::NewSubVaultNameChanged)
-                        .on_submit(Message::CreateSubVaultSubmit),
+                    clipped_input(
+                        mode,
+                        text_input("Vault name…", &app.new_sub_vault_name)
+                            .size(12)
+                            .padding([6, 8])
+                            .style(text_input_style(mode))
+                            .on_input(Message::NewSubVaultNameChanged)
+                            .on_submit(Message::CreateSubVaultSubmit),
+                    ),
                     color_row,
                     button(
                         text("Create Vault")

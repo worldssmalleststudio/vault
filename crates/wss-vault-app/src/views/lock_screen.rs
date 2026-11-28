@@ -17,7 +17,7 @@ use crate::theme::{
     with_alpha,
 };
 use crate::views::{
-    SECRET_INPUT_LINE_HEIGHT, brand_svg, error_banner, field_label, redraw_guarded,
+    SECRET_INPUT_LINE_HEIGHT, brand_svg, clipped_input, error_banner, field_label, redraw_guarded,
 };
 
 pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
@@ -133,15 +133,18 @@ fn view_create(app: &WssVaultApp) -> Element<'_, Message> {
 
     // Input 2: Confirm passphrase
     form = form.push(redraw_guarded(
-        text_input("Confirm passphrase", &f.confirm_passphrase)
-            .secure(!f.show_passphrase)
-            .size(13)
-            .line_height(SECRET_INPUT_LINE_HEIGHT)
-            .padding([11, 12])
-            .style(text_input_style(mode))
-            .on_input(Message::LockConfirmPassphraseChanged)
-            .on_submit(Message::LockSubmit)
-            .width(Length::Fill),
+        clipped_input(
+            mode,
+            text_input("Confirm passphrase", &f.confirm_passphrase)
+                .secure(!f.show_passphrase)
+                .size(13)
+                .line_height(SECRET_INPUT_LINE_HEIGHT)
+                .padding([11, 12])
+                .style(text_input_style(mode))
+                .on_input(Message::LockConfirmPassphraseChanged)
+                .on_submit(Message::LockSubmit)
+                .width(Length::Fill),
+        ),
         !f.show_passphrase,
         &f.confirm_passphrase,
     ));
@@ -522,15 +525,18 @@ fn passphrase_input_row<'a>(
 ) -> Element<'a, Message> {
     row![
         redraw_guarded(
-            text_input(placeholder, value)
-                .secure(!show)
-                .size(13)
-                .line_height(SECRET_INPUT_LINE_HEIGHT)
-                .padding([11, 12])
-                .style(text_input_style(mode))
-                .on_input(on_input)
-                .on_submit(on_submit)
-                .width(Length::Fill),
+            clipped_input(
+                mode,
+                text_input(placeholder, value)
+                    .secure(!show)
+                    .size(13)
+                    .line_height(SECRET_INPUT_LINE_HEIGHT)
+                    .padding([11, 12])
+                    .style(text_input_style(mode))
+                    .on_input(on_input)
+                    .on_submit(on_submit)
+                    .width(Length::Fill),
+            ),
             !show,
             value,
         ),
@@ -549,19 +555,22 @@ fn passphrase_input_row<'a>(
     .into()
 }
 
-fn path_picker_row<'a>(
+pub(crate) fn path_picker_row<'a>(
     mode: ThemeMode,
     vault_path: &'a str,
     browse_msg: Message,
 ) -> Element<'a, Message> {
     row![
-        text_input("~/Documents/WSSVault/wss-vault.wssvault", vault_path)
-            .font(FONT_MONO)
-            .size(11)
-            .padding([9, 10])
-            .style(text_input_style(mode))
-            .on_input(Message::LockVaultPathChanged)
-            .width(Length::Fill),
+        clipped_input(
+            mode,
+            text_input("~/Documents/WSSVault/wss-vault.wssvault", vault_path)
+                .font(FONT_MONO)
+                .size(11)
+                .padding([9, 10])
+                .style(text_input_style(mode))
+                .on_input(Message::LockVaultPathChanged)
+                .width(Length::Fill),
+        ),
         button(text("Browse").size(12).font(FONT_MEDIUM))
             .padding([9, 12])
             .style(secondary_button(mode))
@@ -673,13 +682,16 @@ fn restore_provider_section(app: &WssVaultApp) -> Element<'_, Message> {
 
             section = section.push(
                 row![
-                    text_input("Cloud or USB folder path", &f.restore_folder_path)
-                        .font(FONT_MONO)
-                        .size(11)
-                        .padding([8, 10])
-                        .style(text_input_style(mode))
-                        .on_input(Message::RestoreFolderPathChanged)
-                        .width(Length::Fill),
+                    clipped_input(
+                        mode,
+                        text_input("Cloud or USB folder path", &f.restore_folder_path)
+                            .font(FONT_MONO)
+                            .size(11)
+                            .padding([8, 10])
+                            .style(text_input_style(mode))
+                            .on_input(Message::RestoreFolderPathChanged)
+                            .width(Length::Fill),
+                    ),
                     button(text("Browse").size(11).font(FONT_MEDIUM))
                         .padding([8, 12])
                         .style(secondary_button(mode))
@@ -687,14 +699,15 @@ fn restore_provider_section(app: &WssVaultApp) -> Element<'_, Message> {
                 ]
                 .spacing(6),
             );
-            section = section.push(
+            section = section.push(clipped_input(
+                mode,
                 text_input("wss-vault.wssvault", &f.restore_folder_filename)
                     .font(FONT_MONO)
                     .size(11)
                     .padding([8, 10])
                     .style(text_input_style(mode))
                     .on_input(Message::RestoreFolderFilenameChanged),
-            );
+            ));
         }
         SyncProviderTab::S3 => {
             section = section.push(
@@ -706,7 +719,8 @@ fn restore_provider_section(app: &WssVaultApp) -> Element<'_, Message> {
                 ]
                 .spacing(6),
             );
-            section = section.push(
+            section = section.push(clipped_input(
+                mode,
                 text_input(
                     "https://<account-id>.r2.cloudflarestorage.com",
                     &f.restore_s3_endpoint,
@@ -715,48 +729,61 @@ fn restore_provider_section(app: &WssVaultApp) -> Element<'_, Message> {
                 .padding([8, 10])
                 .style(text_input_style(mode))
                 .on_input(Message::RestoreS3EndpointChanged),
-            );
+            ));
             section = section.push(
                 row![
-                    text_input("Region", &f.restore_s3_region)
-                        .size(12)
-                        .padding([8, 10])
-                        .style(text_input_style(mode))
-                        .on_input(Message::RestoreS3RegionChanged)
-                        .width(Length::FillPortion(1)),
-                    text_input("Bucket", &f.restore_s3_bucket)
-                        .size(12)
-                        .padding([8, 10])
-                        .style(text_input_style(mode))
-                        .on_input(Message::RestoreS3BucketChanged)
-                        .width(Length::FillPortion(2)),
+                    clipped_input(
+                        mode,
+                        text_input("Region", &f.restore_s3_region)
+                            .size(12)
+                            .padding([8, 10])
+                            .style(text_input_style(mode))
+                            .on_input(Message::RestoreS3RegionChanged)
+                            .width(Length::FillPortion(1)),
+                    ),
+                    clipped_input(
+                        mode,
+                        text_input("Bucket", &f.restore_s3_bucket)
+                            .size(12)
+                            .padding([8, 10])
+                            .style(text_input_style(mode))
+                            .on_input(Message::RestoreS3BucketChanged)
+                            .width(Length::FillPortion(2)),
+                    ),
                 ]
                 .spacing(6),
             );
-            section = section.push(
+            section = section.push(clipped_input(
+                mode,
                 text_input("Object key (wss-vault.wssvault)", &f.restore_s3_key)
                     .size(12)
                     .padding([8, 10])
                     .style(text_input_style(mode))
                     .on_input(Message::RestoreS3KeyChanged),
-            );
+            ));
             section = section.push(
                 row![
-                    text_input("Access Key ID", &f.restore_s3_access_key)
-                        .size(12)
-                        .padding([8, 10])
-                        .style(text_input_style(mode))
-                        .on_input(Message::RestoreS3AccessKeyChanged)
-                        .width(Length::Fill),
-                    redraw_guarded(
-                        text_input("Secret Access Key", &f.restore_s3_secret_key)
-                            .secure(true)
+                    clipped_input(
+                        mode,
+                        text_input("Access Key ID", &f.restore_s3_access_key)
                             .size(12)
-                            .line_height(SECRET_INPUT_LINE_HEIGHT)
                             .padding([8, 10])
                             .style(text_input_style(mode))
-                            .on_input(Message::RestoreS3SecretKeyChanged)
+                            .on_input(Message::RestoreS3AccessKeyChanged)
                             .width(Length::Fill),
+                    ),
+                    redraw_guarded(
+                        clipped_input(
+                            mode,
+                            text_input("Secret Access Key", &f.restore_s3_secret_key)
+                                .secure(true)
+                                .size(12)
+                                .line_height(SECRET_INPUT_LINE_HEIGHT)
+                                .padding([8, 10])
+                                .style(text_input_style(mode))
+                                .on_input(Message::RestoreS3SecretKeyChanged)
+                                .width(Length::Fill),
+                        ),
                         true,
                         &f.restore_s3_secret_key,
                     ),
@@ -792,7 +819,8 @@ fn restore_provider_section(app: &WssVaultApp) -> Element<'_, Message> {
                 ]
                 .spacing(6),
             );
-            section = section.push(
+            section = section.push(clipped_input(
+                mode,
                 text_input(
                     "https://cloud.example.com/dav/wss-vault.wssvault",
                     &f.restore_webdav_url,
@@ -801,7 +829,7 @@ fn restore_provider_section(app: &WssVaultApp) -> Element<'_, Message> {
                 .padding([8, 10])
                 .style(text_input_style(mode))
                 .on_input(Message::RestoreWebDavUrlChanged),
-            );
+            ));
             section = section.push(
                 row![
                     button(text("Basic Auth").size(11))
@@ -825,21 +853,27 @@ fn restore_provider_section(app: &WssVaultApp) -> Element<'_, Message> {
             if f.restore_webdav_auth == WebDavAuthMode::Basic {
                 section = section.push(
                     row![
-                        text_input("Username", &f.restore_webdav_user)
-                            .size(12)
-                            .padding([8, 10])
-                            .style(text_input_style(mode))
-                            .on_input(Message::RestoreWebDavUserChanged)
-                            .width(Length::Fill),
-                        redraw_guarded(
-                            text_input("App Password", &f.restore_webdav_pass)
-                                .secure(true)
+                        clipped_input(
+                            mode,
+                            text_input("Username", &f.restore_webdav_user)
                                 .size(12)
-                                .line_height(SECRET_INPUT_LINE_HEIGHT)
                                 .padding([8, 10])
                                 .style(text_input_style(mode))
-                                .on_input(Message::RestoreWebDavPassChanged)
+                                .on_input(Message::RestoreWebDavUserChanged)
                                 .width(Length::Fill),
+                        ),
+                        redraw_guarded(
+                            clipped_input(
+                                mode,
+                                text_input("App Password", &f.restore_webdav_pass)
+                                    .secure(true)
+                                    .size(12)
+                                    .line_height(SECRET_INPUT_LINE_HEIGHT)
+                                    .padding([8, 10])
+                                    .style(text_input_style(mode))
+                                    .on_input(Message::RestoreWebDavPassChanged)
+                                    .width(Length::Fill),
+                            ),
                             true,
                             &f.restore_webdav_pass,
                         ),
@@ -848,13 +882,16 @@ fn restore_provider_section(app: &WssVaultApp) -> Element<'_, Message> {
                 );
             } else {
                 section = section.push(redraw_guarded(
-                    text_input("Bearer Access Token", &f.restore_webdav_pass)
-                        .secure(true)
-                        .size(12)
-                        .line_height(SECRET_INPUT_LINE_HEIGHT)
-                        .padding([8, 10])
-                        .style(text_input_style(mode))
-                        .on_input(Message::RestoreWebDavPassChanged),
+                    clipped_input(
+                        mode,
+                        text_input("Bearer Access Token", &f.restore_webdav_pass)
+                            .secure(true)
+                            .size(12)
+                            .line_height(SECRET_INPUT_LINE_HEIGHT)
+                            .padding([8, 10])
+                            .style(text_input_style(mode))
+                            .on_input(Message::RestoreWebDavPassChanged),
+                    ),
                     true,
                     &f.restore_webdav_pass,
                 ));

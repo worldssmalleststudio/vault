@@ -8,7 +8,7 @@ use crate::theme::{
     FONT_MEDIUM, FONT_SEMIBOLD, hairline_rule, modal_card_container, nav_item_button,
     scrollable_style, text_input_style,
 };
-use crate::views::{item_type_label, section_heading};
+use crate::views::{clipped_input, item_type_label, section_heading};
 
 pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     let mode = app.theme_mode;
@@ -107,11 +107,14 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
                 text("Esc to close").size(11).color(p.ink_muted()),
             ]
             .align_y(Alignment::Center),
-            text_input("Type a command or search vault items…", &app.palette_query)
-                .size(13)
-                .padding([10, 12])
-                .style(text_input_style(mode))
-                .on_input(Message::PaletteQueryChanged),
+            clipped_input(
+                mode,
+                text_input("Type a command or search vault items…", &app.palette_query)
+                    .size(13)
+                    .padding([10, 12])
+                    .style(text_input_style(mode))
+                    .on_input(Message::PaletteQueryChanged),
+            ),
             horizontal_rule(1).style(hairline_rule(mode)),
             scrollable(list)
                 .height(Length::Fill)

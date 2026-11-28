@@ -15,7 +15,8 @@ use crate::theme::{
     scrollable_style, secondary_button, strength_bar_style, text_input_style,
 };
 use crate::views::{
-    SECRET_INPUT_LINE_HEIGHT, error_banner, field_label, item_type_label, redraw_guarded,
+    SECRET_INPUT_LINE_HEIGHT, clipped_input, error_banner, field_label, item_type_label,
+    redraw_guarded,
 };
 
 pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
@@ -76,12 +77,15 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         row![
             column![
                 field_label(mode, "Title *"),
-                text_input("e.g. GitHub, HDFC Bank, Passport", &f.title)
-                    .size(13)
-                    .padding([9, 10])
-                    .style(text_input_style(mode))
-                    .on_input(Message::EditorTitleChanged)
-                    .width(Length::Fill),
+                clipped_input(
+                    mode,
+                    text_input("e.g. GitHub, HDFC Bank, Passport", &f.title)
+                        .size(13)
+                        .padding([9, 10])
+                        .style(text_input_style(mode))
+                        .on_input(Message::EditorTitleChanged)
+                        .width(Length::Fill),
+                ),
             ]
             .spacing(5)
             .width(Length::Fill),
@@ -123,17 +127,23 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     body = body.push(
         column![
             field_label(mode, "Tags (comma-separated)"),
-            text_input("work, cloud, critical", &f.tags_csv)
-                .size(12)
-                .padding([8, 10])
-                .style(text_input_style(mode))
-                .on_input(Message::EditorTagsChanged),
+            clipped_input(
+                mode,
+                text_input("work, cloud, critical", &f.tags_csv)
+                    .size(12)
+                    .padding([8, 10])
+                    .style(text_input_style(mode))
+                    .on_input(Message::EditorTagsChanged),
+            ),
             field_label(mode, "Notes"),
-            text_input("Optional notes…", &f.notes)
-                .size(12)
-                .padding([8, 10])
-                .style(text_input_style(mode))
-                .on_input(Message::EditorNotesChanged),
+            clipped_input(
+                mode,
+                text_input("Optional notes…", &f.notes)
+                    .size(12)
+                    .padding([8, 10])
+                    .style(text_input_style(mode))
+                    .on_input(Message::EditorNotesChanged),
+            ),
         ]
         .spacing(6),
     );
@@ -193,21 +203,27 @@ fn login_fields<'a>(mode: ThemeMode, f: &'a ItemEditorForm) -> Element<'a, Messa
         row![
             column![
                 field_label(mode, "Username"),
-                text_input("username", &f.username)
-                    .size(12)
-                    .padding([8, 10])
-                    .style(text_input_style(mode))
-                    .on_input(Message::EditorUsernameChanged),
+                clipped_input(
+                    mode,
+                    text_input("username", &f.username)
+                        .size(12)
+                        .padding([8, 10])
+                        .style(text_input_style(mode))
+                        .on_input(Message::EditorUsernameChanged),
+                ),
             ]
             .spacing(4)
             .width(Length::Fill),
             column![
                 field_label(mode, "Email"),
-                text_input("you@example.com", &f.email)
-                    .size(12)
-                    .padding([8, 10])
-                    .style(text_input_style(mode))
-                    .on_input(Message::EditorEmailChanged),
+                clipped_input(
+                    mode,
+                    text_input("you@example.com", &f.email)
+                        .size(12)
+                        .padding([8, 10])
+                        .style(text_input_style(mode))
+                        .on_input(Message::EditorEmailChanged),
+                ),
             ]
             .spacing(4)
             .width(Length::Fill),
@@ -217,15 +233,18 @@ fn login_fields<'a>(mode: ThemeMode, f: &'a ItemEditorForm) -> Element<'a, Messa
             field_label(mode, "Password"),
             redraw_guarded(
                 row![
-                    text_input("Enter or generate a strong password…", &f.password)
-                        .secure(!f.show_password)
-                        .font(FONT_MONO)
-                        .size(12)
-                        .line_height(SECRET_INPUT_LINE_HEIGHT)
-                        .padding([8, 10])
-                        .style(text_input_style(mode))
-                        .on_input(Message::EditorPasswordChanged)
-                        .width(Length::Fill),
+                    clipped_input(
+                        mode,
+                        text_input("Enter or generate a strong password…", &f.password)
+                            .secure(!f.show_password)
+                            .font(FONT_MONO)
+                            .size(12)
+                            .line_height(SECRET_INPUT_LINE_HEIGHT)
+                            .padding([8, 10])
+                            .style(text_input_style(mode))
+                            .on_input(Message::EditorPasswordChanged)
+                            .width(Length::Fill),
+                    ),
                     button(text(if f.show_password { "Hide" } else { "Show" }).size(11))
                         .padding([8, 10])
                         .style(ghost_button(mode))
@@ -254,20 +273,26 @@ fn login_fields<'a>(mode: ThemeMode, f: &'a ItemEditorForm) -> Element<'a, Messa
     col = col.push(
         column![
             field_label(mode, "Website URLs (comma-separated)"),
-            text_input("https://github.com", &f.urls_csv)
-                .size(12)
-                .padding([8, 10])
-                .style(text_input_style(mode))
-                .on_input(Message::EditorUrlsChanged),
-            field_label(mode, "Inline TOTP Secret or otpauth:// URI (optional)"),
-            redraw_guarded(
-                text_input("JBSWY3DPEHPK3PXP or otpauth://totp/…", &f.login_totp_secret)
-                    .font(FONT_MONO)
+            clipped_input(
+                mode,
+                text_input("https://github.com", &f.urls_csv)
                     .size(12)
-                    .line_height(SECRET_INPUT_LINE_HEIGHT)
                     .padding([8, 10])
                     .style(text_input_style(mode))
-                    .on_input(Message::EditorLoginTotpChanged),
+                    .on_input(Message::EditorUrlsChanged),
+            ),
+            field_label(mode, "Inline TOTP Secret or otpauth:// URI (optional)"),
+            redraw_guarded(
+                clipped_input(
+                    mode,
+                    text_input("JBSWY3DPEHPK3PXP or otpauth://totp/…", &f.login_totp_secret)
+                        .font(FONT_MONO)
+                        .size(12)
+                        .line_height(SECRET_INPUT_LINE_HEIGHT)
+                        .padding([8, 10])
+                        .style(text_input_style(mode))
+                        .on_input(Message::EditorLoginTotpChanged),
+                ),
                 false,
                 &f.login_totp_secret,
             ),
@@ -420,21 +445,27 @@ fn authenticator_fields<'a>(mode: ThemeMode, f: &'a ItemEditorForm) -> Element<'
         row![
             column![
                 field_label(mode, "Issuer"),
-                text_input("GitHub, AWS, Google", &f.otp_issuer)
-                    .size(12)
-                    .padding([8, 10])
-                    .style(text_input_style(mode))
-                    .on_input(Message::EditorOtpIssuerChanged),
+                clipped_input(
+                    mode,
+                    text_input("GitHub, AWS, Google", &f.otp_issuer)
+                        .size(12)
+                        .padding([8, 10])
+                        .style(text_input_style(mode))
+                        .on_input(Message::EditorOtpIssuerChanged),
+                ),
             ]
             .spacing(4)
             .width(Length::Fill),
             column![
                 field_label(mode, "Account Name"),
-                text_input("you@example.com", &f.otp_account)
-                    .size(12)
-                    .padding([8, 10])
-                    .style(text_input_style(mode))
-                    .on_input(Message::EditorOtpAccountChanged),
+                clipped_input(
+                    mode,
+                    text_input("you@example.com", &f.otp_account)
+                        .size(12)
+                        .padding([8, 10])
+                        .style(text_input_style(mode))
+                        .on_input(Message::EditorOtpAccountChanged),
+                ),
             ]
             .spacing(4)
             .width(Length::Fill),
@@ -442,13 +473,16 @@ fn authenticator_fields<'a>(mode: ThemeMode, f: &'a ItemEditorForm) -> Element<'
         .spacing(8),
         field_label(mode, "Base32 Secret or otpauth:// URI *"),
         redraw_guarded(
-            text_input("JBSWY3DPEHPK3PXP or otpauth://totp/…", &f.otp_secret)
-                .font(FONT_MONO)
-                .size(12)
-                .line_height(SECRET_INPUT_LINE_HEIGHT)
-                .padding([8, 10])
-                .style(text_input_style(mode))
-                .on_input(Message::EditorOtpSecretChanged),
+            clipped_input(
+                mode,
+                text_input("JBSWY3DPEHPK3PXP or otpauth://totp/…", &f.otp_secret)
+                    .font(FONT_MONO)
+                    .size(12)
+                    .line_height(SECRET_INPUT_LINE_HEIGHT)
+                    .padding([8, 10])
+                    .style(text_input_style(mode))
+                    .on_input(Message::EditorOtpSecretChanged),
+            ),
             false,
             &f.otp_secret,
         ),
@@ -489,23 +523,29 @@ fn authenticator_fields<'a>(mode: ThemeMode, f: &'a ItemEditorForm) -> Element<'
         row![
             column![
                 field_label(mode, "Period (sec)"),
-                text_input("30", &f.otp_period)
-                    .font(FONT_MONO)
-                    .size(12)
-                    .padding([8, 10])
-                    .style(text_input_style(mode))
-                    .on_input(Message::EditorOtpPeriodChanged),
+                clipped_input(
+                    mode,
+                    text_input("30", &f.otp_period)
+                        .font(FONT_MONO)
+                        .size(12)
+                        .padding([8, 10])
+                        .style(text_input_style(mode))
+                        .on_input(Message::EditorOtpPeriodChanged),
+                ),
             ]
             .spacing(4)
             .width(Length::Fill),
             column![
                 field_label(mode, "Counter (HOTP)"),
-                text_input("0", &f.otp_counter)
-                    .font(FONT_MONO)
-                    .size(12)
-                    .padding([8, 10])
-                    .style(text_input_style(mode))
-                    .on_input(Message::EditorOtpCounterChanged),
+                clipped_input(
+                    mode,
+                    text_input("0", &f.otp_counter)
+                        .font(FONT_MONO)
+                        .size(12)
+                        .padding([8, 10])
+                        .style(text_input_style(mode))
+                        .on_input(Message::EditorOtpCounterChanged),
+                ),
             ]
             .spacing(4)
             .width(Length::Fill),
@@ -578,20 +618,26 @@ fn secure_note_fields<'a>(mode: ThemeMode, f: &'a ItemEditorForm) -> Element<'a,
     for (idx, cf) in f.custom_fields.iter().enumerate() {
         col = col.push(
             row![
-                text_input("Label", &cf.label)
-                    .size(12)
-                    .padding([7, 9])
-                    .style(text_input_style(mode))
-                    .on_input(move |v| Message::EditorCustomFieldLabelChanged(idx, v))
-                    .width(Length::FillPortion(2)),
-                redraw_guarded(
-                    text_input("Value", &cf.value)
+                clipped_input(
+                    mode,
+                    text_input("Label", &cf.label)
                         .size(12)
-                        .line_height(SECRET_INPUT_LINE_HEIGHT)
                         .padding([7, 9])
                         .style(text_input_style(mode))
-                        .on_input(move |v| Message::EditorCustomFieldValueChanged(idx, v))
-                        .width(Length::FillPortion(3)),
+                        .on_input(move |v| Message::EditorCustomFieldLabelChanged(idx, v))
+                        .width(Length::FillPortion(2)),
+                ),
+                redraw_guarded(
+                    clipped_input(
+                        mode,
+                        text_input("Value", &cf.value)
+                            .size(12)
+                            .line_height(SECRET_INPUT_LINE_HEIGHT)
+                            .padding([7, 9])
+                            .style(text_input_style(mode))
+                            .on_input(move |v| Message::EditorCustomFieldValueChanged(idx, v))
+                            .width(Length::FillPortion(3)),
+                    ),
                     cf.sensitive,
                     &cf.value,
                 ),
@@ -630,8 +676,11 @@ fn labeled_input<'a>(
     if mono {
         ti = ti.font(FONT_MONO);
     }
-    column![field_label(mode, label), redraw_guarded(ti, false, val)]
-        .spacing(4)
-        .width(Length::Fill)
-        .into()
+    column![
+        field_label(mode, label),
+        redraw_guarded(clipped_input(mode, ti), false, val)
+    ]
+    .spacing(4)
+    .width(Length::Fill)
+    .into()
 }

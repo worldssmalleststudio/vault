@@ -10,7 +10,7 @@ use crate::theme::{
     text_input_style,
 };
 use crate::views::{
-    SECRET_INPUT_LINE_HEIGHT, error_banner, field_label, ok_banner, redraw_guarded,
+    SECRET_INPUT_LINE_HEIGHT, clipped_input, error_banner, field_label, ok_banner, redraw_guarded,
     section_heading,
 };
 
@@ -61,13 +61,16 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         column![
             section_heading(mode, "EXPORT PORTABLE .WSSVAULT"),
             row![
-                text_input("/path/to/backup.wssvault", &f.export_wss_path)
-                    .font(FONT_MONO)
-                    .size(12)
-                    .padding([8, 10])
-                    .style(text_input_style(mode))
-                    .on_input(Message::ExportWssPathChanged)
-                    .width(Length::Fill),
+                clipped_input(
+                    mode,
+                    text_input("/path/to/backup.wssvault", &f.export_wss_path)
+                        .font(FONT_MONO)
+                        .size(12)
+                        .padding([8, 10])
+                        .style(text_input_style(mode))
+                        .on_input(Message::ExportWssPathChanged)
+                        .width(Length::Fill),
+                ),
                 button(text("Browse").size(11))
                     .padding([8, 12])
                     .style(secondary_button(mode))
@@ -75,16 +78,19 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
             ]
             .spacing(8),
             redraw_guarded(
-                text_input(
-                    "Optional separate export passphrase (leave blank to use current master key)",
-                    &f.export_wss_passphrase
-                )
-                .secure(true)
-                .size(12)
-                .line_height(SECRET_INPUT_LINE_HEIGHT)
-                .padding([8, 10])
-                .style(text_input_style(mode))
-                .on_input(Message::ExportWssPassphraseChanged),
+                clipped_input(
+                    mode,
+                    text_input(
+                        "Optional separate export passphrase (leave blank to use current master key)",
+                        &f.export_wss_passphrase
+                    )
+                    .secure(true)
+                    .size(12)
+                    .line_height(SECRET_INPUT_LINE_HEIGHT)
+                    .padding([8, 10])
+                    .style(text_input_style(mode))
+                    .on_input(Message::ExportWssPassphraseChanged),
+                ),
                 true,
                 &f.export_wss_passphrase,
             ),
@@ -103,13 +109,16 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         column![
             section_heading(mode, "EXPORT STANDARD KEEPASS (.KDBX4)"),
             row![
-                text_input("/path/to/export.kdbx", &f.export_kdbx_path)
-                    .font(FONT_MONO)
-                    .size(12)
-                    .padding([8, 10])
-                    .style(text_input_style(mode))
-                    .on_input(Message::ExportKdbxPathChanged)
-                    .width(Length::Fill),
+                clipped_input(
+                    mode,
+                    text_input("/path/to/export.kdbx", &f.export_kdbx_path)
+                        .font(FONT_MONO)
+                        .size(12)
+                        .padding([8, 10])
+                        .style(text_input_style(mode))
+                        .on_input(Message::ExportKdbxPathChanged)
+                        .width(Length::Fill),
+                ),
                 button(text("Browse").size(11))
                     .padding([8, 12])
                     .style(secondary_button(mode))
@@ -117,13 +126,16 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
             ]
             .spacing(8),
             redraw_guarded(
-                text_input("Passphrase for .kdbx file (required)", &f.export_kdbx_passphrase)
-                    .secure(true)
-                    .size(12)
-                    .line_height(SECRET_INPUT_LINE_HEIGHT)
-                    .padding([8, 10])
-                    .style(text_input_style(mode))
-                    .on_input(Message::ExportKdbxPassphraseChanged),
+                clipped_input(
+                    mode,
+                    text_input("Passphrase for .kdbx file (required)", &f.export_kdbx_passphrase)
+                        .secure(true)
+                        .size(12)
+                        .line_height(SECRET_INPUT_LINE_HEIGHT)
+                        .padding([8, 10])
+                        .style(text_input_style(mode))
+                        .on_input(Message::ExportKdbxPassphraseChanged),
+                ),
                 true,
                 &f.export_kdbx_passphrase,
             ),
@@ -142,13 +154,16 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         column![
             section_heading(mode, "IMPORT & MERGE .WSSVAULT"),
             row![
-                text_input("/path/to/incoming.wssvault", &f.import_wss_path)
-                    .font(FONT_MONO)
-                    .size(12)
-                    .padding([8, 10])
-                    .style(text_input_style(mode))
-                    .on_input(Message::ImportWssPathChanged)
-                    .width(Length::Fill),
+                clipped_input(
+                    mode,
+                    text_input("/path/to/incoming.wssvault", &f.import_wss_path)
+                        .font(FONT_MONO)
+                        .size(12)
+                        .padding([8, 10])
+                        .style(text_input_style(mode))
+                        .on_input(Message::ImportWssPathChanged)
+                        .width(Length::Fill),
+                ),
                 button(text("Browse").size(11))
                     .padding([8, 12])
                     .style(secondary_button(mode))
@@ -156,13 +171,16 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
             ]
             .spacing(8),
             redraw_guarded(
-                text_input("Passphrase of imported vault", &f.import_wss_passphrase)
-                    .secure(true)
-                    .size(12)
-                    .line_height(SECRET_INPUT_LINE_HEIGHT)
-                    .padding([8, 10])
-                    .style(text_input_style(mode))
-                    .on_input(Message::ImportWssPassphraseChanged),
+                clipped_input(
+                    mode,
+                    text_input("Passphrase of imported vault", &f.import_wss_passphrase)
+                        .secure(true)
+                        .size(12)
+                        .line_height(SECRET_INPUT_LINE_HEIGHT)
+                        .padding([8, 10])
+                        .style(text_input_style(mode))
+                        .on_input(Message::ImportWssPassphraseChanged),
+                ),
                 true,
                 &f.import_wss_passphrase,
             ),

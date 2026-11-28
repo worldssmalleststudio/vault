@@ -13,7 +13,7 @@ use crate::theme::{
     elevated_card_container, hairline_rule, otp_progress_style, primary_button, scrollable_style,
     secondary_button, text_input_style,
 };
-use crate::views::format_otp_code;
+use crate::views::{clipped_input, format_otp_code};
 
 pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     let mode = app.theme_mode;
@@ -51,11 +51,14 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     .spacing(8)
     .align_y(Alignment::Center);
 
-    let search_bar = text_input("Filter 2FA accounts by issuer or account…", &app.search_query)
-        .size(13)
-        .padding([9, 12])
-        .style(text_input_style(mode))
-        .on_input(Message::SearchChanged);
+    let search_bar = clipped_input(
+        mode,
+        text_input("Filter 2FA accounts by issuer or account…", &app.search_query)
+            .size(13)
+            .padding([9, 12])
+            .style(text_input_style(mode))
+            .on_input(Message::SearchChanged),
+    );
 
     let mut top_section = column![header, search_bar].spacing(12).width(Length::Fill);
 
@@ -67,14 +70,17 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
                         .size(12)
                         .color(p.ink_secondary()),
                     row![
-                        text_input("otpauth://totp/… or otpauth-migration://offline?data=…", &app.otp_uri_input)
-                            .font(FONT_MONO)
-                            .size(12)
-                            .padding([8, 10])
-                            .style(text_input_style(mode))
-                            .on_input(Message::OtpUriInputChanged)
-                            .on_submit(Message::ImportOtpUriSubmit)
-                            .width(Length::Fill),
+                        clipped_input(
+                            mode,
+                            text_input("otpauth://totp/… or otpauth-migration://offline?data=…", &app.otp_uri_input)
+                                .font(FONT_MONO)
+                                .size(12)
+                                .padding([8, 10])
+                                .style(text_input_style(mode))
+                                .on_input(Message::OtpUriInputChanged)
+                                .on_submit(Message::ImportOtpUriSubmit)
+                                .width(Length::Fill),
+                        ),
                         button(text("Import").size(12).font(FONT_SEMIBOLD))
                             .padding([8, 14])
                             .style(primary_button(mode))

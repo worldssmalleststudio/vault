@@ -10,7 +10,7 @@ use crate::theme::{
     secondary_button, text_input_style,
 };
 use crate::views::{
-    SECRET_INPUT_LINE_HEIGHT, error_banner, field_label, ok_banner, redraw_guarded,
+    SECRET_INPUT_LINE_HEIGHT, clipped_input, error_banner, field_label, ok_banner, redraw_guarded,
     section_heading,
 };
 
@@ -126,35 +126,44 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
         column![
             section_heading(mode, "CHANGE MASTER PASSPHRASE"),
             redraw_guarded(
-                text_input("Current master passphrase", &f.current_passphrase)
-                    .secure(true)
-                    .size(12)
-                    .line_height(SECRET_INPUT_LINE_HEIGHT)
-                    .padding([8, 10])
-                    .style(text_input_style(mode))
-                    .on_input(Message::SettingsCurrentPassChanged),
+                clipped_input(
+                    mode,
+                    text_input("Current master passphrase", &f.current_passphrase)
+                        .secure(true)
+                        .size(12)
+                        .line_height(SECRET_INPUT_LINE_HEIGHT)
+                        .padding([8, 10])
+                        .style(text_input_style(mode))
+                        .on_input(Message::SettingsCurrentPassChanged),
+                ),
                 true,
                 &f.current_passphrase,
             ),
             redraw_guarded(
-                text_input("New master passphrase (min 8 chars)", &f.new_passphrase)
-                    .secure(true)
-                    .size(12)
-                    .line_height(SECRET_INPUT_LINE_HEIGHT)
-                    .padding([8, 10])
-                    .style(text_input_style(mode))
-                    .on_input(Message::SettingsNewPassChanged),
+                clipped_input(
+                    mode,
+                    text_input("New master passphrase (min 8 chars)", &f.new_passphrase)
+                        .secure(true)
+                        .size(12)
+                        .line_height(SECRET_INPUT_LINE_HEIGHT)
+                        .padding([8, 10])
+                        .style(text_input_style(mode))
+                        .on_input(Message::SettingsNewPassChanged),
+                ),
                 true,
                 &f.new_passphrase,
             ),
             redraw_guarded(
-                text_input("Confirm new master passphrase", &f.confirm_passphrase)
-                    .secure(true)
-                    .size(12)
-                    .line_height(SECRET_INPUT_LINE_HEIGHT)
-                    .padding([8, 10])
-                    .style(text_input_style(mode))
-                    .on_input(Message::SettingsConfirmPassChanged),
+                clipped_input(
+                    mode,
+                    text_input("Confirm new master passphrase", &f.confirm_passphrase)
+                        .secure(true)
+                        .size(12)
+                        .line_height(SECRET_INPUT_LINE_HEIGHT)
+                        .padding([8, 10])
+                        .style(text_input_style(mode))
+                        .on_input(Message::SettingsConfirmPassChanged),
+                ),
                 true,
                 &f.confirm_passphrase,
             ),

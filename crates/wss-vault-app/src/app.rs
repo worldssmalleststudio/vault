@@ -4742,4 +4742,228 @@ Stripe,https://dashboard.stripe.com,billing@wss.io,,StripePass!2,Payments,,Banki
             }
         }
     }
+
+    /// Real `iced_tiny_skia` pixel regression test proving:
+    /// (a) A bare unclipped Iced 0.13 `text_input` with a long path DOES overflow past its right
+    ///     border into the gap and onto the adjacent `Browse` button (confirming our test catches
+    ///     the real upstream `iced_tiny_skia` `clip_bounds: _ // TODO` bug), and
+    /// (b) `views::clipped_input` / `views::lock_screen::path_picker_row` produces **0 overflow
+    ///     pixels** in the right border, the 8px gap, or anywhere on the `Browse` button across
+    ///     Dark/Light themes and 1.0x/2.0x HiDPI scales.
+    #[test]
+    fn test_text_input_long_path_zero_overflow_onto_browse_button() {
+        use iced::widget::{button, container, row, text, text_input};
+        use iced::{Alignment, Background, Length};
+        use crate::theme::{
+            FONT_MEDIUM, FONT_MONO, card_container, secondary_button, text_input_style,
+        };
+
+        let long_path =
+            "/very/long/path/to/documents/WSSVault/my-personal-secrets-vault.wssvault";
+        let no_hover = iced::mouse::Cursor::Unavailable;
+
+        let count_rect_diffs = |a: &[u8], b: &[u8], img_w: u32, x0: u32, y0: u32, x1: u32, y1: u32| -> usize {
+            let mut diffs = 0usize;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let off = ((y * img_w + x) * 4) as usize;
+                    if a[off..off + 4] != b[off..off + 4] {
+                        diffs += 1;
+                    }
+                }
+            }
+            diffs
+        };
+
+        let color_close = |a: iced::Color, b: iced::Color| -> bool {
+            (a.r - b.r).abs() < 0.02 && (a.g - b.g).abs() < 0.02 && (a.b - b.b).abs() < 0.02
+        };
+
+        // Part A: Sanity-check that a bare unclipped Iced 0.13 `text_input` DOES overflow onto Browse
+        {
+            let mode = ThemeMode::Dark;
+            let theme = mode.iced_theme();
+            let p = mode.palette();
+            let (w, h, scale) = (410u32, 120u32, 1.0f64);
+
+            let build_bare = |val: &'static str| -> Element<'static, Message> {
+                container(
+                    row![
+                        text_input("", val)
+                            .font(FONT_MONO)
+                            .size(11)
+                            .padding([9, 10])
+                            .style(text_input_style(mode))
+                            .on_input(Message::LockVaultPathChanged)
+                            .width(Length::Fill),
+                        button(text("Browse").size(12).font(FONT_MEDIUM))
+                            .padding([9, 12])
+                            .style(secondary_button(mode))
+                            .on_press(Message::LockPickCreateFolder),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(28)
+                .style(card_container(mode))
+                .into()
+            };
+
+            let mut h_empty = IncrementalSkiaHarness::new(w, h, scale);
+            let _ = h_empty.render_element(build_bare(""), &theme, p.ink_primary(), p.canvas(), no_hover);
+            let mut h_long = IncrementalSkiaHarness::new(w, h, scale);
+            let _ = h_long.render_element(build_bare(long_path), &theme, p.ink_primary(), p.canvas(), no_hover);
+
+            let browse_bounds = h_empty
+                .last_layers
+                .as_ref()
+                .unwrap()
+                .iter()
+                .flat_map(|l| l.quads.iter())
+                .find_map(|(q, bg)| match bg {
+                    Background::Color(c) if color_close(*c, p.elevated()) && q.bounds.width >= 50.0 => {
+                        Some(q.bounds)
+                    }
+                    _ => None,
+                })
+                .expect("Browse button quad found");
+
+            let gap_and_browse_x0 = (browse_bounds.x - 8.0).max(0.0) as u32;
+            let gap_and_browse_x1 = (browse_bounds.x + browse_bounds.width).min(w as f32) as u32;
+            let y0 = browse_bounds.y.max(0.0) as u32;
+            let y1 = (browse_bounds.y + browse_bounds.height).min(h as f32) as u32;
+
+            let bare_overflow = count_rect_diffs(
+                h_empty.pixmap.data(),
+                h_long.pixmap.data(),
+                w,
+                gap_and_browse_x0,
+                y0,
+                gap_and_browse_x1,
+                y1,
+            );
+            assert!(
+                bare_overflow > 0,
+                "Expected bare unclipped Iced 0.13 text_input to reproduce overflow onto Browse button"
+            );
+        }
+
+        // Part B: Fixed `path_picker_row` has ZERO overflow pixels into border, gap, or Browse button
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let theme = mode.iced_theme();
+            let p = mode.palette();
+            for scale in [1.0f64, 2.0f64] {
+                let w = (410.0 * scale) as u32;
+                let h = (120.0 * scale) as u32;
+
+                let build_fixed = |val: &'static str| -> Element<'static, Message> {
+                    container(views::lock_screen::path_picker_row(
+                        mode,
+                        val,
+                        Message::LockPickCreateFolder,
+                    ))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .padding(28)
+                    .style(card_container(mode))
+                    .into()
+                };
+
+                let mut h_empty = IncrementalSkiaHarness::new(w, h, scale);
+                let _ = h_empty.render_element(build_fixed(""), &theme, p.ink_primary(), p.canvas(), no_hover);
+                let mut h_long = IncrementalSkiaHarness::new(w, h, scale);
+                let _ = h_long.render_element(build_fixed(long_path), &theme, p.ink_primary(), p.canvas(), no_hover);
+
+                let layers = h_empty.last_layers.as_ref().unwrap();
+                let input_bounds = layers
+                    .iter()
+                    .flat_map(|l| l.quads.iter())
+                    .find_map(|(q, bg)| match bg {
+                        Background::Color(c)
+                            if color_close(*c, p.canvas())
+                                && q.bounds.width >= 150.0
+                                && q.bounds.height >= 24.0
+                                && q.bounds.height <= 60.0 =>
+                        {
+                            Some(q.bounds)
+                        }
+                        _ => None,
+                    })
+                    .expect("text_input quad found");
+                let browse_bounds = layers
+                    .iter()
+                    .flat_map(|l| l.quads.iter())
+                    .find_map(|(q, bg)| match bg {
+                        Background::Color(c)
+                            if color_close(*c, p.elevated()) && q.bounds.width >= 50.0 =>
+                        {
+                            Some(q.bounds)
+                        }
+                        _ => None,
+                    })
+                    .expect("Browse button quad found");
+
+                let s = scale as f32;
+                let input_right_edge = ((input_bounds.x + input_bounds.width - 2.0) * s).ceil() as u32;
+                let browse_left = (browse_bounds.x * s).floor() as u32;
+                let browse_right = ((browse_bounds.x + browse_bounds.width) * s).ceil().min(w as f32) as u32;
+                let row_y0 = (input_bounds.y.min(browse_bounds.y) * s).floor() as u32;
+                let row_y1 = ((input_bounds.y + input_bounds.height)
+                    .max(browse_bounds.y + browse_bounds.height)
+                    * s)
+                    .ceil()
+                    .min(h as f32) as u32;
+
+                // 1. Zero pixels leak into right border + gap between input and Browse
+                let gap_diffs = count_rect_diffs(
+                    h_empty.pixmap.data(),
+                    h_long.pixmap.data(),
+                    w,
+                    input_right_edge,
+                    row_y0,
+                    browse_left,
+                    row_y1,
+                );
+                assert_eq!(
+                    gap_diffs, 0,
+                    "Overflow pixels leaked into right border / gap ({mode:?}, {scale}x): {gap_diffs}"
+                );
+
+                // 2. Zero pixels overlap ANYWHERE on the Browse button
+                let browse_diffs = count_rect_diffs(
+                    h_empty.pixmap.data(),
+                    h_long.pixmap.data(),
+                    w,
+                    browse_left,
+                    row_y0,
+                    browse_right,
+                    row_y1,
+                );
+                assert_eq!(
+                    browse_diffs, 0,
+                    "Overflow pixels painted over Browse button ({mode:?}, {scale}x): {browse_diffs}"
+                );
+
+                // 3. Sanity check: long path text actually rendered inside the text_input interior
+                let inner_x0 = ((input_bounds.x + 8.0) * s).floor() as u32;
+                let inner_x1 = ((input_bounds.x + input_bounds.width - 10.0) * s).floor() as u32;
+                let inner_diffs = count_rect_diffs(
+                    h_empty.pixmap.data(),
+                    h_long.pixmap.data(),
+                    w,
+                    inner_x0,
+                    row_y0,
+                    inner_x1,
+                    row_y1,
+                );
+                assert!(
+                    inner_diffs > 20,
+                    "Expected visible path text inside text_input interior ({mode:?}, {scale}x), got {inner_diffs}"
+                );
+            }
+        }
+    }
 }

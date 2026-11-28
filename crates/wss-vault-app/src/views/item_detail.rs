@@ -14,8 +14,8 @@ use crate::theme::{
     otp_progress_style, primary_button, scrollable_style, secondary_button, text_input_style,
 };
 use crate::views::{
-    brand_svg, copyable_field_row, field_label, format_bytes, format_otp_code, item_type_label,
-    section_heading,
+    brand_svg, clipped_input, copyable_field_row, field_label, format_bytes, format_otp_code,
+    item_type_label, section_heading,
 };
 
 pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
@@ -476,13 +476,16 @@ fn backup_codes_card<'a>(app: &'a WssVaultApp, item: &'a VaultItemView) -> Eleme
                     text("Paste recovery codes separated by spaces, commas, or newlines:")
                         .size(11)
                         .color(p.ink_secondary()),
-                    text_input("ABCD-1234 EFGH-5678 IJKL-9012", &app.backup_import_text)
-                        .font(FONT_MONO)
-                        .size(12)
-                        .padding([8, 10])
-                        .style(text_input_style(mode))
-                        .on_input(Message::BackupImportTextChanged)
-                        .on_submit(Message::SubmitBackupImport),
+                    clipped_input(
+                        mode,
+                        text_input("ABCD-1234 EFGH-5678 IJKL-9012", &app.backup_import_text)
+                            .font(FONT_MONO)
+                            .size(12)
+                            .padding([8, 10])
+                            .style(text_input_style(mode))
+                            .on_input(Message::BackupImportTextChanged)
+                            .on_submit(Message::SubmitBackupImport),
+                    ),
                     button(text("Import Codes").size(12).font(FONT_SEMIBOLD))
                         .padding([7, 12])
                         .style(primary_button(mode))

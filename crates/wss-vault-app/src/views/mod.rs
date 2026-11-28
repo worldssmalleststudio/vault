@@ -14,7 +14,7 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self as adv_renderer, Quad};
 use iced::advanced::widget::{Operation, Tree, Widget};
 use iced::advanced::{Clipboard, Shell, mouse, overlay};
-use iced::widget::{Space, button, column, container, row, svg, text};
+use iced::widget::{Space, TextInput, button, column, container, row, svg, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Event, Length, Rectangle, Shadow, Size, Theme, Vector};
 
 use wss_vault_core::vault::models::ItemType;
@@ -22,7 +22,7 @@ use wss_vault_core::vault::models::ItemType;
 use crate::app::{Message, ToastState};
 use crate::theme::{
     BRAND_M2_SVG_BYTES, FONT_MEDIUM, FONT_MONO, FONT_SEMIBOLD, ThemeMode, ToastTone,
-    badge_container, ghost_button, secondary_button, toast_container, with_alpha,
+    badge_container, ghost_button, secondary_button, text_input_style, toast_container, with_alpha,
 };
 
 /// Generous single-line height for password/secret inputs so descenders (`j`, `g`, `p`, `q`, `y`)
@@ -198,6 +198,200 @@ pub fn redraw_guarded<'a, M: 'a>(
         content: content.into(),
         fingerprint: redraw_fingerprint(is_secure, value),
     })
+}
+
+/// Horizontal-clip wrapper for Iced 0.13 `TextInput` on `iced_tiny_skia`.
+///
+/// In Iced 0.13, `TextInput::draw` passes `text_bounds` as `clip_bounds` to
+/// `renderer.fill_paragraph` without creating a renderer layer (unless actively selecting).
+/// `iced_tiny_skia` 0.13 ignores `Text::Paragraph.clip_bounds` (`clip_bounds: _, // TODO`),
+/// allowing long single-line text to paint past the input's right padding/border and directly
+/// over adjacent buttons (e.g. `Browse`, `Show`/`Hide`, `Generate`).
+///
+/// `ClippedTextInput` draws the input's outer rounded background + border in the parent layer,
+/// then renders the `TextInput` inside a sub-layer clipped strictly horizontally to the inner
+/// padded `text_bounds` (preserving full vertical clearance inside the borders for descenders).
+struct ClippedTextInput<'a, M> {
+    inner: TextInput<'a, M, Theme, iced::Renderer>,
+    mode: ThemeMode,
+}
+
+impl<'a, M: Clone + 'a> Widget<M, Theme, iced::Renderer> for ClippedTextInput<'a, M> {
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        Widget::tag(&self.inner)
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        Widget::state(&self.inner)
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        Widget::children(&self.inner)
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        Widget::diff(&self.inner, tree);
+    }
+
+    fn size(&self) -> Size<Length> {
+        Widget::size(&self.inner)
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        Widget::size_hint(&self.inner)
+    }
+
+    fn layout(
+        &self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        Widget::layout(&self.inner, tree, renderer, limits)
+    }
+
+    fn operate(
+        &self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        Widget::operate(&self.inner, tree, layout, renderer, operation);
+    }
+
+    fn on_event(
+        &mut self,
+        tree: &mut Tree,
+        event: Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) -> iced::event::Status {
+        Widget::on_event(
+            &mut self.inner,
+            tree,
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        )
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        Widget::mouse_interaction(&self.inner, tree, layout, cursor, viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &Theme,
+        style: &adv_renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        use iced::advanced::Renderer as _;
+
+        let bounds = layout.bounds();
+        let text_bounds = layout
+            .children()
+            .next()
+            .map(|c| c.bounds())
+            .unwrap_or(bounds);
+
+        let is_focused = tree
+            .state
+            .downcast_ref::<text_input::State<<iced::Renderer as iced::advanced::text::Renderer>::Paragraph>>()
+            .is_focused();
+
+        let status = if is_focused {
+            text_input::Status::Focused
+        } else if cursor.is_over(bounds) {
+            text_input::Status::Hovered
+        } else {
+            text_input::Status::Active
+        };
+        let ti_style = text_input_style(self.mode)(theme, status);
+
+        if bounds.width.is_normal()
+            && bounds.height.is_normal()
+            && bounds.width > 0.0
+            && bounds.height > 0.0
+        {
+            renderer.fill_quad(
+                Quad {
+                    bounds,
+                    border: ti_style.border,
+                    shadow: Shadow::default(),
+                },
+                ti_style.background,
+            );
+        }
+
+        let inset_y = (ti_style.border.width + 1.0).min(bounds.height / 2.0);
+        let min_x = bounds.x + ti_style.border.width + 1.0;
+        let max_x = (bounds.x + bounds.width - ti_style.border.width - 1.0).max(min_x);
+        let clip_left = text_bounds.x.floor().clamp(min_x, max_x);
+        let clip_right = (text_bounds.x + text_bounds.width)
+            .ceil()
+            .clamp(clip_left, max_x);
+
+        let inner_clip = Rectangle {
+            x: clip_left,
+            y: bounds.y + inset_y,
+            width: (clip_right - clip_left).max(0.0),
+            height: (bounds.height - inset_y * 2.0).max(0.0),
+        };
+
+        if inner_clip.width > 0.0 && inner_clip.height > 0.0 {
+            renderer.with_layer(inner_clip, |renderer| {
+                Widget::draw(
+                    &self.inner,
+                    tree,
+                    renderer,
+                    theme,
+                    style,
+                    layout,
+                    cursor,
+                    viewport,
+                );
+            });
+        }
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, M, Theme, iced::Renderer>> {
+        Widget::overlay(&mut self.inner, tree, layout, renderer, translation)
+    }
+}
+
+/// Wraps an Iced `text_input` so long horizontal text clips cleanly within its inner padded
+/// bounds and never paints over its border or adjacent buttons under `iced_tiny_skia`.
+pub fn clipped_input<'a, M: Clone + 'a>(
+    mode: ThemeMode,
+    input: TextInput<'a, M, Theme, iced::Renderer>,
+) -> Element<'a, M> {
+    Element::new(ClippedTextInput { inner: input, mode })
 }
 
 pub fn brand_svg<'a>(size: f32) -> Element<'a, Message> {

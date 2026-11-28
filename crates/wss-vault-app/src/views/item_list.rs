@@ -8,7 +8,7 @@ use crate::theme::{
     FONT_MEDIUM, FONT_MONO, FONT_SEMIBOLD, badge_container, hairline_rule, list_row_button,
     primary_button, scrollable_style, sidebar_container, text_input_style, with_alpha,
 };
-use crate::views::{format_otp_code, item_type_label};
+use crate::views::{clipped_input, format_otp_code, item_type_label};
 
 pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     let mode = app.theme_mode;
@@ -23,12 +23,15 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
     };
 
     let top_bar = row![
-        text_input("Search vault…", &app.search_query)
-            .size(13)
-            .padding([8, 10])
-            .style(text_input_style(mode))
-            .on_input(Message::SearchChanged)
-            .width(Length::Fill),
+        clipped_input(
+            mode,
+            text_input("Search vault…", &app.search_query)
+                .size(13)
+                .padding([8, 10])
+                .style(text_input_style(mode))
+                .on_input(Message::SearchChanged)
+                .width(Length::Fill),
+        ),
         button(text("+ New").size(12).font(FONT_SEMIBOLD))
             .padding([8, 12])
             .style(primary_button(mode))

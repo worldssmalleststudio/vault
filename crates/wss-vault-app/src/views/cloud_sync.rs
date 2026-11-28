@@ -13,8 +13,8 @@ use crate::theme::{
     primary_button, scrollable_style, secondary_button, text_input_style, with_alpha,
 };
 use crate::views::{
-    SECRET_INPUT_LINE_HEIGHT, error_banner, field_label, format_relative_sync_time, ok_banner,
-    redraw_guarded,
+    SECRET_INPUT_LINE_HEIGHT, clipped_input, error_banner, field_label, format_relative_sync_time,
+    ok_banner, redraw_guarded,
 };
 
 pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
@@ -254,13 +254,16 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
             column![
                 field_label(mode, "USB Mirror Folder Path"),
                 row![
-                    text_input("/run/media/user/VAULT/Vault", &f.usb_folder_path)
-                        .font(FONT_MONO)
-                        .size(12)
-                        .padding([8, 10])
-                        .style(text_input_style(mode))
-                        .on_input(Message::SyncUsbPathChanged)
-                        .width(Length::Fill),
+                    clipped_input(
+                        mode,
+                        text_input("/run/media/user/VAULT/Vault", &f.usb_folder_path)
+                            .font(FONT_MONO)
+                            .size(12)
+                            .padding([8, 10])
+                            .style(text_input_style(mode))
+                            .on_input(Message::SyncUsbPathChanged)
+                            .width(Length::Fill),
+                    ),
                     button(text("Browse").size(12).font(FONT_MEDIUM))
                         .padding([8, 12])
                         .style(secondary_button(mode))
@@ -268,12 +271,15 @@ pub fn view(app: &WssVaultApp) -> Element<'_, Message> {
                 ]
                 .spacing(8),
                 field_label(mode, "USB Mirror Filename"),
-                text_input("wss-vault.wssvault", &f.usb_file_name)
-                    .font(FONT_MONO)
-                    .size(12)
-                    .padding([8, 10])
-                    .style(text_input_style(mode))
-                    .on_input(Message::SyncUsbFilenameChanged),
+                clipped_input(
+                    mode,
+                    text_input("wss-vault.wssvault", &f.usb_file_name)
+                        .font(FONT_MONO)
+                        .size(12)
+                        .padding([8, 10])
+                        .style(text_input_style(mode))
+                        .on_input(Message::SyncUsbFilenameChanged),
+                ),
             ]
             .spacing(6),
         );
@@ -546,13 +552,16 @@ fn cloud_folder_tab<'a>(mode: ThemeMode, f: &'a CloudSyncForm) -> Element<'a, Me
         column![
             field_label(mode, "Cloud Synced Folder Path"),
             row![
-                text_input("/home/user/Nextcloud/WSSVault", &f.folder_path)
-                    .font(FONT_MONO)
-                    .size(12)
-                    .padding([8, 10])
-                    .style(text_input_style(mode))
-                    .on_input(Message::SyncFolderPathChanged)
-                    .width(Length::Fill),
+                clipped_input(
+                    mode,
+                    text_input("/home/user/Nextcloud/WSSVault", &f.folder_path)
+                        .font(FONT_MONO)
+                        .size(12)
+                        .padding([8, 10])
+                        .style(text_input_style(mode))
+                        .on_input(Message::SyncFolderPathChanged)
+                        .width(Length::Fill),
+                ),
                 button(text("Browse").size(12).font(FONT_MEDIUM))
                     .padding([8, 12])
                     .style(secondary_button(mode))
@@ -560,12 +569,15 @@ fn cloud_folder_tab<'a>(mode: ThemeMode, f: &'a CloudSyncForm) -> Element<'a, Me
             ]
             .spacing(8),
             field_label(mode, "Remote Vault Filename"),
-            text_input("wss-vault.wssvault", &f.folder_filename)
-                .font(FONT_MONO)
-                .size(12)
-                .padding([8, 10])
-                .style(text_input_style(mode))
-                .on_input(Message::SyncFolderFilenameChanged),
+            clipped_input(
+                mode,
+                text_input("wss-vault.wssvault", &f.folder_filename)
+                    .font(FONT_MONO)
+                    .size(12)
+                    .padding([8, 10])
+                    .style(text_input_style(mode))
+                    .on_input(Message::SyncFolderFilenameChanged),
+            ),
         ]
         .spacing(6),
     );
@@ -590,41 +602,53 @@ fn s3_tab<'a>(mode: ThemeMode, f: &'a CloudSyncForm) -> Element<'a, Message> {
         ]
         .spacing(6),
         field_label(mode, "Endpoint URL"),
-        text_input("https://<account-id>.r2.cloudflarestorage.com", &f.s3_endpoint)
-            .font(FONT_MONO)
-            .size(12)
-            .padding([8, 10])
-            .style(text_input_style(mode))
-            .on_input(Message::SyncS3EndpointChanged),
+        clipped_input(
+            mode,
+            text_input("https://<account-id>.r2.cloudflarestorage.com", &f.s3_endpoint)
+                .font(FONT_MONO)
+                .size(12)
+                .padding([8, 10])
+                .style(text_input_style(mode))
+                .on_input(Message::SyncS3EndpointChanged),
+        ),
         row![
             column![
                 field_label(mode, "Region"),
-                text_input("auto", &f.s3_region)
-                    .size(12)
-                    .padding([8, 10])
-                    .style(text_input_style(mode))
-                    .on_input(Message::SyncS3RegionChanged),
+                clipped_input(
+                    mode,
+                    text_input("auto", &f.s3_region)
+                        .size(12)
+                        .padding([8, 10])
+                        .style(text_input_style(mode))
+                        .on_input(Message::SyncS3RegionChanged),
+                ),
             ]
             .spacing(4)
             .width(Length::FillPortion(1)),
             column![
                 field_label(mode, "Bucket"),
-                text_input("my-vault-bucket", &f.s3_bucket)
-                    .size(12)
-                    .padding([8, 10])
-                    .style(text_input_style(mode))
-                    .on_input(Message::SyncS3BucketChanged),
+                clipped_input(
+                    mode,
+                    text_input("my-vault-bucket", &f.s3_bucket)
+                        .size(12)
+                        .padding([8, 10])
+                        .style(text_input_style(mode))
+                        .on_input(Message::SyncS3BucketChanged),
+                ),
             ]
             .spacing(4)
             .width(Length::FillPortion(2)),
             column![
                 field_label(mode, "Object Key"),
-                text_input("wss-vault.wssvault", &f.s3_object_key)
-                    .font(FONT_MONO)
-                    .size(12)
-                    .padding([8, 10])
-                    .style(text_input_style(mode))
-                    .on_input(Message::SyncS3KeyChanged),
+                clipped_input(
+                    mode,
+                    text_input("wss-vault.wssvault", &f.s3_object_key)
+                        .font(FONT_MONO)
+                        .size(12)
+                        .padding([8, 10])
+                        .style(text_input_style(mode))
+                        .on_input(Message::SyncS3KeyChanged),
+                ),
             ]
             .spacing(4)
             .width(Length::FillPortion(2)),
@@ -633,25 +657,31 @@ fn s3_tab<'a>(mode: ThemeMode, f: &'a CloudSyncForm) -> Element<'a, Message> {
         row![
             column![
                 field_label(mode, "Access Key ID"),
-                text_input("AKIA…", &f.s3_access_key_id)
-                    .font(FONT_MONO)
-                    .size(12)
-                    .padding([8, 10])
-                    .style(text_input_style(mode))
-                    .on_input(Message::SyncS3AccessKeyChanged),
+                clipped_input(
+                    mode,
+                    text_input("AKIA…", &f.s3_access_key_id)
+                        .font(FONT_MONO)
+                        .size(12)
+                        .padding([8, 10])
+                        .style(text_input_style(mode))
+                        .on_input(Message::SyncS3AccessKeyChanged),
+                ),
             ]
             .spacing(4)
             .width(Length::Fill),
             column![
                 field_label(mode, "Secret Access Key"),
                 redraw_guarded(
-                    text_input(secret_placeholder, &f.s3_secret_access_key)
-                        .secure(true)
-                        .size(12)
-                        .line_height(SECRET_INPUT_LINE_HEIGHT)
-                        .padding([8, 10])
-                        .style(text_input_style(mode))
-                        .on_input(Message::SyncS3SecretKeyChanged),
+                    clipped_input(
+                        mode,
+                        text_input(secret_placeholder, &f.s3_secret_access_key)
+                            .secure(true)
+                            .size(12)
+                            .line_height(SECRET_INPUT_LINE_HEIGHT)
+                            .padding([8, 10])
+                            .style(text_input_style(mode))
+                            .on_input(Message::SyncS3SecretKeyChanged),
+                    ),
                     true,
                     &f.s3_secret_access_key,
                 ),
@@ -688,15 +718,18 @@ fn webdav_tab<'a>(mode: ThemeMode, f: &'a CloudSyncForm) -> Element<'a, Message>
         ]
         .spacing(6),
         field_label(mode, "WebDAV File URL"),
-        text_input(
-            "https://cloud.example.com/remote.php/dav/files/<user>/WSSVault/wss-vault.wssvault",
-            &f.webdav_url
-        )
-        .font(FONT_MONO)
-        .size(12)
-        .padding([8, 10])
-        .style(text_input_style(mode))
-        .on_input(Message::SyncWebDavUrlChanged),
+        clipped_input(
+            mode,
+            text_input(
+                "https://cloud.example.com/remote.php/dav/files/<user>/WSSVault/wss-vault.wssvault",
+                &f.webdav_url
+            )
+            .font(FONT_MONO)
+            .size(12)
+            .padding([8, 10])
+            .style(text_input_style(mode))
+            .on_input(Message::SyncWebDavUrlChanged),
+        ),
         row![
             button(text("Basic Auth").size(11).font(FONT_MEDIUM))
                 .padding([5, 10])
@@ -716,24 +749,30 @@ fn webdav_tab<'a>(mode: ThemeMode, f: &'a CloudSyncForm) -> Element<'a, Message>
             row![
                 column![
                     field_label(mode, "Username"),
-                    text_input("username", &f.webdav_username)
-                        .size(12)
-                        .padding([8, 10])
-                        .style(text_input_style(mode))
-                        .on_input(Message::SyncWebDavUserChanged),
+                    clipped_input(
+                        mode,
+                        text_input("username", &f.webdav_username)
+                            .size(12)
+                            .padding([8, 10])
+                            .style(text_input_style(mode))
+                            .on_input(Message::SyncWebDavUserChanged),
+                    ),
                 ]
                 .spacing(4)
                 .width(Length::Fill),
                 column![
                     field_label(mode, "Password / App Password"),
                     redraw_guarded(
-                        text_input(pass_placeholder, &f.webdav_password)
-                            .secure(true)
-                            .size(12)
-                            .line_height(SECRET_INPUT_LINE_HEIGHT)
-                            .padding([8, 10])
-                            .style(text_input_style(mode))
-                            .on_input(Message::SyncWebDavPassChanged),
+                        clipped_input(
+                            mode,
+                            text_input(pass_placeholder, &f.webdav_password)
+                                .secure(true)
+                                .size(12)
+                                .line_height(SECRET_INPUT_LINE_HEIGHT)
+                                .padding([8, 10])
+                                .style(text_input_style(mode))
+                                .on_input(Message::SyncWebDavPassChanged),
+                        ),
                         true,
                         &f.webdav_password,
                     ),
@@ -748,13 +787,16 @@ fn webdav_tab<'a>(mode: ThemeMode, f: &'a CloudSyncForm) -> Element<'a, Message>
             column![
                 field_label(mode, "Bearer Access Token"),
                 redraw_guarded(
-                    text_input(pass_placeholder, &f.webdav_password)
-                        .secure(true)
-                        .size(12)
-                        .line_height(SECRET_INPUT_LINE_HEIGHT)
-                        .padding([8, 10])
-                        .style(text_input_style(mode))
-                        .on_input(Message::SyncWebDavPassChanged),
+                    clipped_input(
+                        mode,
+                        text_input(pass_placeholder, &f.webdav_password)
+                            .secure(true)
+                            .size(12)
+                            .line_height(SECRET_INPUT_LINE_HEIGHT)
+                            .padding([8, 10])
+                            .style(text_input_style(mode))
+                            .on_input(Message::SyncWebDavPassChanged),
+                    ),
                     true,
                     &f.webdav_password,
                 ),

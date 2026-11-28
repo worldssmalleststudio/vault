@@ -12,7 +12,8 @@ use crate::theme::{
     scrollable_style, secondary_button, text_input_style, with_alpha,
 };
 use crate::views::{
-    SECRET_INPUT_LINE_HEIGHT, error_banner, field_label, redraw_guarded, section_heading,
+    SECRET_INPUT_LINE_HEIGHT, clipped_input, error_banner, field_label, redraw_guarded,
+    section_heading,
 };
 
 const SUPPORTED_PROVIDERS: &[&str] = &[
@@ -145,17 +146,20 @@ fn view_step_pick(app: &WssVaultApp, mode: ThemeMode) -> Element<'_, Message> {
             let mut col = column![
                 section_heading(mode, "SOURCE EXPORT FILE"),
                 row![
-                    text_input(
-                        "/path/to/export.csv, .json, .zip, .1pux, .kdbx, .2fas, .txt",
-                        &state.file_path,
-                    )
-                    .font(FONT_MONO)
-                    .size(12)
-                    .padding([9, 10])
-                    .style(text_input_style(mode))
-                    .on_input(Message::UniversalImportFilePathChanged)
-                    .on_submit(Message::UniversalImportRunPreview)
-                    .width(Length::Fill),
+                    clipped_input(
+                        mode,
+                        text_input(
+                            "/path/to/export.csv, .json, .zip, .1pux, .kdbx, .2fas, .txt",
+                            &state.file_path,
+                        )
+                        .font(FONT_MONO)
+                        .size(12)
+                        .padding([9, 10])
+                        .style(text_input_style(mode))
+                        .on_input(Message::UniversalImportFilePathChanged)
+                        .on_submit(Message::UniversalImportRunPreview)
+                        .width(Length::Fill),
+                    ),
                     button(text("Browse File").size(12).font(FONT_MEDIUM))
                         .padding([9, 14])
                         .style(secondary_button(mode))
@@ -171,14 +175,17 @@ fn view_step_pick(app: &WssVaultApp, mode: ThemeMode) -> Element<'_, Message> {
                     column![
                         field_label(mode, "KEEPASS .KDBX PASSPHRASE (REQUIRED TO DECRYPT)"),
                         redraw_guarded(
-                            text_input("Enter KeePass database passphrase…", state.kdbx_passphrase.as_str())
-                                .secure(true)
-                                .size(12)
-                                .line_height(SECRET_INPUT_LINE_HEIGHT)
-                                .padding([9, 10])
-                                .style(text_input_style(mode))
-                                .on_input(Message::UniversalImportPassphraseChanged)
-                                .on_submit(Message::UniversalImportRunPreview),
+                            clipped_input(
+                                mode,
+                                text_input("Enter KeePass database passphrase…", state.kdbx_passphrase.as_str())
+                                    .secure(true)
+                                    .size(12)
+                                    .line_height(SECRET_INPUT_LINE_HEIGHT)
+                                    .padding([9, 10])
+                                    .style(text_input_style(mode))
+                                    .on_input(Message::UniversalImportPassphraseChanged)
+                                    .on_submit(Message::UniversalImportRunPreview),
+                            ),
                             true,
                             state.kdbx_passphrase.as_str(),
                         ),
@@ -198,16 +205,19 @@ fn view_step_pick(app: &WssVaultApp, mode: ThemeMode) -> Element<'_, Message> {
                 text("Paste CSV rows, JSON export, or otpauth:// lines directly (never written to disk).")
                     .size(11)
                     .color(p.ink_muted()),
-                text_input(
-                    "Paste CSV header + rows, JSON, or otpauth:// URI…",
-                    &state.paste_content,
-                )
-                .font(FONT_MONO)
-                .size(12)
-                .padding([10, 10])
-                .style(text_input_style(mode))
-                .on_input(Message::UniversalImportPasteChanged)
-                .on_submit(Message::UniversalImportRunPreview),
+                clipped_input(
+                    mode,
+                    text_input(
+                        "Paste CSV header + rows, JSON, or otpauth:// URI…",
+                        &state.paste_content,
+                    )
+                    .font(FONT_MONO)
+                    .size(12)
+                    .padding([10, 10])
+                    .style(text_input_style(mode))
+                    .on_input(Message::UniversalImportPasteChanged)
+                    .on_submit(Message::UniversalImportRunPreview),
+                ),
             ]
             .spacing(8),
         )
